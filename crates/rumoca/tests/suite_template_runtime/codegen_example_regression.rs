@@ -280,3 +280,147 @@ end MslResistorExample;
         "checked report should preserve the resistor unit, got:\n{report}"
     );
 }
+
+fn render_example_target(
+    dae: &rumoca_compile::compile::Dae,
+    target_dir: &str,
+    model_name: &str,
+) -> Vec<(String, String)> {
+    let root = examples_template_root().join(target_dir);
+    let target = rumoca_compile::codegen::targets::TargetBundle::load(
+        root.to_str().expect("example target path should be utf8"),
+    )
+    .unwrap_or_else(|err| panic!("load {target_dir}: {err}"));
+    let manifest = target
+        .parse_manifest()
+        .unwrap_or_else(|err| panic!("parse {target_dir}: {err}"));
+    rumoca_compile::codegen::targets::render_dae_target_files(&target, &manifest, dae, model_name)
+        .unwrap_or_else(|err| panic!("render {target_dir}: {err:#}"))
+        .into_iter()
+        .map(|file| (file.path, file.content))
+        .collect()
+}
+
+fn compile_example_model(file: &str, model_name: &str) -> rumoca::CompilationResult {
+    let path = examples_template_root().join(file);
+    let source = fs::read_to_string(&path).expect("read example model");
+    Compiler::new()
+        .model(model_name)
+        .compile_str(&source, &format!("{model_name}.mo"))
+        .unwrap_or_else(|err| panic!("compile {model_name}: {err}"))
+}
+
+fn rendered_file<'a>(files: &'a [(String, String)], path: &str) -> &'a str {
+    files
+        .iter()
+        .find(|(file, _)| file == path)
+        .map(|(_, content)| content.as_str())
+        .unwrap_or_else(|| panic!("missing rendered file {path}"))
+}
+
+/// SPEC_0022 ANN-018: vendor annotations reach DAE templates as JSON-shaped
+/// data, per variable and per model.
+#[test]
+fn vendor_annotations_reach_the_dae_template_context() {
+    let result = compile_example_model("lean_dae/examples/MSDError.mo", "MSDError");
+    let rendered = result
+        .render_template_str(
+            "{{ model_annotations }}|{{ dae.model_annotations }}\
+             {% for v in dae.variables %}|{{ v.name }}={{ v.attributes.vendor_annotations }}{% endfor %}",
+        )
+        .expect("render vendor annotation template");
+    assert_eq!(
+        rendered,
+        r#"{"__Dynacert": {"method": "lti"}}|{"__Dynacert": {"method": "lti"}}|m={}|c={}|k={}|kp={}|kd={}|d={"__Dynacert": {"disturbance": {"bound": 1.0}}}|e={"__Dynacert": {"certify": true}}|ev={"__Dynacert": {"certify": true}}"#
+    );
+}
+
+#[test]
+fn lean_dae_example_target_renders_the_dynacert_interface() {
+    let result = compile_example_model("lean_dae/examples/MSDError.mo", "MSDError");
+    let files = render_example_target(&result.dae, "lean_dae", "MSDError");
+    assert!(
+        rendered_file(&files, "lakefile.toml")
+            .contains("rev = \"5e932f97dd25535344f80f9dd8da3aab83df0fe6\"")
+    );
+    assert_eq!(
+        rendered_file(&files, "lean-toolchain").trim(),
+        "leanprover/lean4:v4.29.1"
+    );
+    let model = rendered_file(&files, "MSDError.lean");
+    for expected in [
+        "def stateNames : List String := [\"e\", \"ev\"]",
+        "def inputNames : List String := [\"d\"]",
+        "def paramNames : List String := [\"m\", \"c\", \"k\", \"kp\", \"kd\"]",
+        "def algebraicNames : List String := []",
+        "  ∧ dx.ev = (u.d - p.c * x.ev - p.k * x.e - p.kp * x.e - p.kd * x.ev) / p.m",
+        "def IsSolutionOn (p : Params)",
+        "      HasDerivWithinAt (fun s => (x s).ev) (dx t).ev (Set.Ici t) t ∧",
+        "theorem IsSolution.isSolutionOn",
+    ] {
+        assert!(
+            model.contains(expected),
+            "missing {expected:?} in:\n{model}"
+        );
+    }
+}
+
+#[test]
+fn sympy_dae_example_target_mirrors_lean_dae_equations() {
+    let result = compile_example_model("lean_dae/examples/MSDError.mo", "MSDError");
+    let files = render_example_target(&result.dae, "sympy_dae", "MSDError");
+    let module = rendered_file(&files, "MSDError.py");
+    for expected in [
+        "MODEL_ANNOTATIONS = {\"__Dynacert\": {\"method\": \"lti\"}}",
+        "\"vendor_annotations\": {\"__Dynacert\": {\"certify\": True}},",
+        "\"vendor_annotations\": {\"__Dynacert\": {\"disturbance\": {\"bound\": 1.0}}},",
+        "    \"c\": Rational(\"0.2\"),",
+        "    Eq(DX[\"e\"], X[\"ev\"], evaluate=False),",
+        "STATE_NAMES = [\"e\", \"ev\"]",
+    ] {
+        assert!(
+            module.contains(expected),
+            "missing {expected:?} in:\n{module}"
+        );
+    }
+    assert!(!module.contains("{{") && !module.contains("{%"));
+}
+
+#[test]
+fn symbolic_example_targets_fail_closed_on_events() {
+    let source = r#"
+model Bouncing
+  Real h(start = 1, fixed = true);
+  Real v(start = 0, fixed = true);
+equation
+  der(h) = v;
+  der(v) = -9.81;
+  when h < 0 then
+    reinit(v, -0.8 * pre(v));
+  end when;
+end Bouncing;
+"#;
+    let result = Compiler::new()
+        .model("Bouncing")
+        .compile_str(source, "Bouncing.mo")
+        .expect("compile event model");
+    for target_dir in ["lean_dae", "sympy_dae"] {
+        let root = examples_template_root().join(target_dir);
+        let target = rumoca_compile::codegen::targets::TargetBundle::load(
+            root.to_str().expect("example target path should be utf8"),
+        )
+        .expect("load target");
+        let manifest = target.parse_manifest().expect("parse target");
+        let error = rumoca_compile::codegen::targets::render_dae_target_files(
+            &target,
+            &manifest,
+            &result.dae,
+            "Bouncing",
+        )
+        .expect_err("event model must be rejected");
+        assert!(
+            format!("{error:#}").contains("unsupported-feature"),
+            "{target_dir}: {error:#}"
+        );
+    }
+}

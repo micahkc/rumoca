@@ -38,6 +38,16 @@ The repository ships a complete worked example:
 `examples/codegen/checked_dae_report/target.toml` renders a readable report
 from the canonical checked DAE projection.
 
+The repository also ships three symbolic DAE/Solve targets used for formal
+verification work (see each directory's `README.md`):
+
+- `examples/codegen/lean_dae/` — Lean 4 + Mathlib specification of the checked
+  DAE (`Equations`, `IsSolution`, `IsSolutionOn`, bindings, initial values).
+- `examples/codegen/sympy_dae/` — SymPy module with the same equations, in the
+  same order, with exact `Rational` literals.
+- `examples/codegen/lean_ode/` — executable Lean 4 export of the Solve IR
+  right-hand side.
+
 ## Vendor Annotations
 
 Annotation entries whose name starts with `__` (MLS §18.1 vendor annotations,

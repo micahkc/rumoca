@@ -45,3 +45,18 @@ Custom target directories and direct templates live beside scenarios:
 
 - `checked_dae_report/`
 - `custom_checked_variables.jinja`
+- `lean_dae/`: Lean 4 + Mathlib specification of the checked DAE
+  (`Equations`, `IsSolution`, `IsSolutionOn`), with example models and proofs
+  in `lean_dae/examples/`.
+- `sympy_dae/`: SymPy module mirroring `lean_dae` equation-for-equation, with
+  exact `Rational` literals and vendor annotations.
+- `lean_ode/`: Lean 4 export of the Solve IR right-hand side, generic over a
+  scalar class (`Float` to run), with examples in `lean_ode/examples/`.
+
+```bash
+cargo run -p rumoca -- \
+  compile examples/codegen/lean_dae/examples/MSDError.mo \
+  --model MSDError \
+  --target examples/codegen/lean_dae \
+  --output examples/codegen/gen/msd_error_lean_dae
+```

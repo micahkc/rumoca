@@ -1,0 +1,26 @@
+version = 1
+ir = "dae"
+name = "sympy-dae"
+description = "SymPy view of the checked DAE (exact Rational literals), equation-for-equation with lean-dae"
+execution_mode = "source-transform"
+deployment_class = "symbolic"
+readiness_level = 0
+completion_message = """SymPy module written to: {{ out_dir }}
+Use: cd {{ out_dir }} && python3 -c 'import <Model>'"""
+
+[capabilities]
+continuous_states = true
+residual_equations = true
+structured_equation_families = true
+external_functions = false
+external_tables = false
+random = false
+initialization = false
+events = false
+runtime_events = false
+clocks = false
+dynamic_ranges = false
+
+[[files]]
+path = "{{ model_name | sanitize }}.py"
+template = "model.py.jinja"
