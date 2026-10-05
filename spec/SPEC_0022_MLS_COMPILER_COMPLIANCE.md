@@ -35,7 +35,7 @@ This document catalogs the implicit and explicit contracts from the Modelica Lan
 | §4.14 CLK contracts | 768–792 | Clock/synchronous rules (20 contracts) |
 | §4.15 STRM contracts | 793–808 | Stream connector rules (11 contracts) |
 | §4.16 SM contracts | 809–861 | State machine rules (8 contracts) + §4.16.1 Rumoca Phase 5 scope note |
-| §4.17 ANN contracts | 862–883 | Annotation rules (17 contracts) |
+| §4.17 ANN contracts | 862–883 | Annotation rules (18 contracts) |
 | §4.18 UNIT contracts | 882–897 | Unit expression rules (9 contracts) |
 | §5. Contract Summary | 898–923 | Category counts and totals |
 | §6. Compiler Phases | 924–973 | Phase input/output mapping |
@@ -889,6 +889,7 @@ areas.
 | ANN-015 | Extent coordinate order | §18.9.1.1 | "Coordinates of first point shall be less than coordinates of second point" |
 | ANN-016 | Inline expansion | §18.3 | `Inline = true` and `LateInline = true` propose including the function body at each call; `InlineAfterIndexReduction = true` proposes it after the function is differentiated for index reduction and before other symbolic transformations. Rumoca (SPEC_0040 STRUCT-T10(b)): a pure, non-recursive Modelica body that is one straight-line result assignment is inlined with substituted arguments (a body with an assertion, relation, or event-generating operator is refused), `Inline`/`LateInline` before index reduction and `InlineAfterIndexReduction` after formal-derivative construction; a callee with a derivative annotation is never inlined before index reduction, and external, impure, recursive, or loop-bearing callees are refused |
 | ANN-017 | Evaluate folding | §18.6 | `Evaluate = true` on an evaluable parameter proposes using its value during symbolic processing, after which the value cannot change. Rumoca (SPEC_0040 STRUCT-T10(a)): evaluable parameters declared `final` or `Evaluate = true`, and dependent parameters whose bindings read only such parameters, literals, and constants, are replaced by their values in one checked reconstruction and exported as constants; `Evaluate = false` outranks `final`, and ordinary independent parameters and unevaluable bindings are never folded (ANN-009) |
+| ANN-018 | Vendor annotations | §18.1 | Annotations of the form `__NameOfVendor(...)` are tool-specific. Rumoca assigns them no semantics: the `__`-prefixed entries of a component declaration and of the compiled root class are carried as plain data (`rumoca_core::VendorAnnotations`) through instantiation, flattening, and the DAE (variable attributes and the model) to DAE templates as `variable.attributes.vendor_annotations` and `model_annotations`. Inside an annotation clause a bare element name is kept (as an empty class modification) and reads as `true`; outside annotations it is still dropped (ANN-002). Vendor annotations on external clauses remain rejected |
 
 ### 4.18 Unit Expression Contracts (UNIT)
 
@@ -926,9 +927,9 @@ areas.
 | Clocks/Synchronous | CLK | 20 |
 | Stream Connectors | STRM | 11 |
 | State Machines | SM | 8 |
-| Annotations | ANN | 17 |
+| Annotations | ANN | 18 |
 | Unit Expressions | UNIT | 9 |
-| **Total** | | **443** |
+| **Total** | | **444** |
 
 ---
 

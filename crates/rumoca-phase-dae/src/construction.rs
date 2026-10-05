@@ -244,7 +244,9 @@ pub(crate) fn construct(flat: &flat::Model, source_map: SourceMap) -> Result<dae
         build_checked(flat, &analysis, &variable_plan, construction)
     })
     .map_err(ToDaeError::from)?;
-    Ok(dae.with_external_tables(external_tables))
+    Ok(dae
+        .with_external_tables(external_tables)
+        .with_model_annotations(flat.model_vendor_annotations.clone()))
 }
 
 /// The balance evidence and the structural guard selections of one analysis.

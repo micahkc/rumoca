@@ -229,6 +229,7 @@ fn define_variable<'target>(
         unit: source.unit().map(str::to_owned),
         state_select: source.state_select(),
         description: source.description().map(str::to_owned),
+        vendor_annotations: source.vendor_annotations().clone(),
         causality: source.causality(),
         is_tunable: source.is_tunable(),
         is_held: source.is_held(),

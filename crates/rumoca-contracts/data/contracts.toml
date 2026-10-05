@@ -308,6 +308,15 @@ status = 'Implemented'
 tier = 1
 
 [[contracts]]
+id = 'ANN-018'
+category = 'Annotation'
+name = 'Vendor annotations'
+mls_ref = '§18.1'
+requirement = 'Vendor-specific annotations __NameOfVendor(...) carry tool data without language semantics'
+status = 'Implemented'
+tier = 1
+
+[[contracts]]
 id = 'ARR-001'
 category = 'Array'
 name = 'Fixed dimensionality'

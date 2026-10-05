@@ -7,7 +7,7 @@
 use rumoca_ir_dae as dae;
 use serde_json::{Value, json};
 
-pub(super) const TEMPLATE_SCHEMA_VERSION: u16 = 6;
+pub(super) const TEMPLATE_SCHEMA_VERSION: u16 = 7;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DaeBackendError {
@@ -35,15 +35,44 @@ impl DaeBackendError {
 }
 
 pub(super) fn project(model: &dae::Dae) -> Result<Value, DaeBackendError> {
-    model.inspect(project_view)
+    let model_annotations = vendor_annotations_json(model.model_annotations());
+    model.inspect(|view| project_view(view, model_annotations))
 }
 
-fn project_view(view: dae::DaeView<'_>) -> Result<Value, DaeBackendError> {
+/// Vendor annotations (SPEC_0022 ANN-018) as a plain JSON object keyed by
+/// entry name: objects, lists, strings, booleans, integers, and reals.
+pub(super) fn vendor_annotations_json(annotations: &rumoca_core::VendorAnnotations) -> Value {
+    Value::Object(
+        annotations
+            .iter()
+            .map(|(name, value)| (name.to_owned(), vendor_annotation_value_json(value)))
+            .collect(),
+    )
+}
+
+fn vendor_annotation_value_json(value: &rumoca_core::VendorAnnotationValue) -> Value {
+    use rumoca_core::VendorAnnotationValue as V;
+    match value {
+        V::Boolean(value) => Value::Bool(*value),
+        V::Integer(value) => Value::from(*value),
+        V::Real(value) => serde_json::Number::from_f64(*value)
+            .map_or_else(|| Value::String(value.to_string()), Value::Number),
+        V::String(value) => Value::String(value.clone()),
+        V::List(values) => Value::Array(values.iter().map(vendor_annotation_value_json).collect()),
+        V::Object(entries) => vendor_annotations_json(entries),
+    }
+}
+
+fn project_view(
+    view: dae::DaeView<'_>,
+    model_annotations: Value,
+) -> Result<Value, DaeBackendError> {
     Ok(json!({
         "schema": {
             "name": "rumoca.checked-dae-template",
             "version": TEMPLATE_SCHEMA_VERSION,
         },
+        "model_annotations": model_annotations,
         "value_types": project_value_types(view),
         "variables": project_variables(view)?,
         "functions": project_functions(view),
@@ -136,6 +165,7 @@ fn project_variables(view: dae::DaeView<'_>) -> Result<Vec<Value>, DaeBackendErr
                 "unit": variable.unit(),
                 "state_select": variable.state_select(),
                 "description": variable.description(),
+                "vendor_annotations": vendor_annotations_json(variable.vendor_annotations()),
                 "causality": variable.causality(),
                 "tunable": variable.is_tunable(),
                 "origin": variable.origin(),

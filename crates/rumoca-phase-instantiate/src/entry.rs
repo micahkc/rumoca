@@ -78,6 +78,7 @@ pub fn instantiate_model_with_outcome_options(
     overlay.is_partial = model.partial;
     overlay.class_type = model.class_type.clone();
     overlay.root_description = description_tokens_to_string(&model.description);
+    overlay.root_vendor_annotations = ast::vendor_annotations(&model.annotation);
 
     // Instantiate the root model
     if let Err(e) = instantiate_class(tree, model, None, None, &mut ctx, &mut overlay) {

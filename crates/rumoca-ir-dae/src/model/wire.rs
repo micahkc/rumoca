@@ -61,6 +61,8 @@ struct DaeWire {
     schema_version: u16,
     source_map: SourceMap,
     storage: StorageWire,
+    #[serde(default)]
+    model_annotations: rumoca_core::VendorAnnotations,
 }
 
 impl Serialize for FrozenStorage {
@@ -215,6 +217,7 @@ impl<'de> Deserialize<'de> for Dae {
             ));
         }
         Dae::construct(wire.source_map, |dae| reconstruct(&wire.storage, dae))
+            .map(|dae| dae.with_model_annotations(wire.model_annotations))
             .map_err(serde::de::Error::custom)
     }
 }
@@ -1403,6 +1406,7 @@ fn define_variables<'dae>(
             unit: attributes.unit.clone(),
             state_select: attributes.state_select,
             description: attributes.description.clone(),
+            vendor_annotations: attributes.vendor_annotations.clone(),
             causality: attributes.causality,
             is_tunable: attributes.is_tunable,
             is_held: attributes.is_held,

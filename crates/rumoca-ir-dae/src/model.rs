@@ -22,7 +22,7 @@ use std::marker::PhantomData;
 
 use rumoca_core::{
     ComponentReference, ExternalTableData, InlineAnnotation, SourceMap, Span, StateSelect,
-    StructuredIndexDomain, TypeId, VarName,
+    StructuredIndexDomain, TypeId, VarName, VendorAnnotations,
 };
 use serde::{Deserialize, Serialize};
 
@@ -159,7 +159,8 @@ pub(crate) use construction_checks::{
 /// 38 preserves source-call ownership for supplied derivative invocations.
 /// 39 records checked evaluability of `final` and `Evaluate=true` parameters.
 /// 40 carries each function's MLS §18.3 inline request on the wire.
-pub const DAE_SCHEMA_VERSION: u16 = 40;
+/// 41 carries vendor annotations of variables and of the model (ANN-018).
+pub const DAE_SCHEMA_VERSION: u16 = 41;
 
 pub use domains::Domains;
 pub(crate) use domains::insert_domain;
@@ -214,6 +215,7 @@ pub(crate) struct VariableAttributesWire {
     unit: Option<String>,
     state_select: StateSelect,
     description: Option<String>,
+    vendor_annotations: VendorAnnotations,
     pub(crate) causality: VariableCausality,
     is_tunable: bool,
     is_held: bool,
@@ -305,6 +307,9 @@ pub struct VariableAttributes<'dae> {
     pub unit: Option<String>,
     pub state_select: StateSelect,
     pub description: Option<String>,
+    /// Vendor annotations (`__Name(...)`) of the source declaration
+    /// (SPEC_0022 ANN-018).
+    pub vendor_annotations: VendorAnnotations,
     pub causality: VariableCausality,
     pub is_tunable: bool,
     pub is_held: bool,
@@ -600,6 +605,9 @@ pub struct Dae {
     /// finalized checked expression graph.
     #[serde(skip)]
     active_discrete_scalar_count: usize,
+    /// Vendor annotations (`__Name(...)`) of the root model class
+    /// (SPEC_0022 ANN-018). Descriptive metadata: no checked owner reads it.
+    model_annotations: VendorAnnotations,
     /// Loaded native table descriptors (MLS §12.9.7 ExternalObject handles) that
     /// the constructor fold produced, keyed by the opaque integer id each handle
     /// parameter binds to. The solver interpolates these with its native table
@@ -635,7 +643,20 @@ impl Dae {
             storage,
             active_discrete_scalar_count,
             external_tables: Vec::new(),
+            model_annotations: VendorAnnotations::default(),
         })
+    }
+
+    /// Attach the root model's vendor annotations (SPEC_0022 ANN-018).
+    #[must_use]
+    pub fn with_model_annotations(mut self, model_annotations: VendorAnnotations) -> Self {
+        self.model_annotations = model_annotations;
+        self
+    }
+
+    /// The root model's vendor annotations.
+    pub fn model_annotations(&self) -> &VendorAnnotations {
+        &self.model_annotations
     }
 
     /// Attach the loaded native table descriptors produced by the constructor
@@ -1167,6 +1188,7 @@ fn erase_variable_attributes(attributes: VariableAttributes<'_>) -> VariableAttr
         unit: attributes.unit,
         state_select: attributes.state_select,
         description: attributes.description,
+        vendor_annotations: attributes.vendor_annotations,
         causality: attributes.causality,
         is_tunable: attributes.is_tunable,
         is_held: attributes.is_held,

@@ -632,6 +632,8 @@ impl<'dae> VariableView<'dae> {
         fn state_select -> StateSelect = |view| view.attributes().state_select;
         fn description -> Option<&'dae str> =
             |view| view.attributes().description.as_deref();
+        fn vendor_annotations -> &'dae VendorAnnotations =
+            |view| &view.attributes().vendor_annotations;
         fn causality -> VariableCausality = |view| view.attributes().causality;
         fn is_tunable -> bool = |view| view.attributes().is_tunable;
         fn is_held -> bool = |view| view.attributes().is_held;

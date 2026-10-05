@@ -48,6 +48,7 @@ pub mod scope;
 mod semantic_identity;
 pub mod state_machines;
 pub mod types;
+mod vendor_annotations;
 pub mod visitor;
 
 use indexmap::{IndexMap, IndexSet};
@@ -92,6 +93,7 @@ pub use types::{
     Interface, InterfaceCausality, InterfaceElement, InterfacePrefixes, InterfaceVariability, Type,
     TypeAlias, TypeTable,
 };
+pub use vendor_annotations::vendor_annotations;
 
 /// MLS §5.6: Class Tree - represents the syntactic information from class definitions.
 ///

@@ -66,6 +66,7 @@ pub(crate) fn initialize_flat_metadata(flat: &mut flat::Model, overlay: &ast::In
     flat.is_partial = overlay.is_partial;
     flat.class_type = overlay.class_type.clone();
     flat.model_description = overlay.root_description.clone();
+    flat.model_vendor_annotations = overlay.root_vendor_annotations.clone();
 }
 
 pub(crate) fn variable_import_context_for_instance<'tree>(

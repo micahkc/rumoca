@@ -163,6 +163,9 @@ pub struct Model {
     pub class_type: ClassType,
     /// Optional description string from the root class declaration.
     pub model_description: Option<String>,
+    /// Vendor annotations (`__Name(...)`) of the root class (SPEC_0022 ANN-018).
+    #[serde(default)]
+    pub model_vendor_annotations: rumoca_core::VendorAnnotations,
     /// Connectors with Connections.root() declarations (MLS §9.4.1).
     /// These are definite roots for overconstrained connectors, providing
     /// implicit equations that don't need to come from external connections.
@@ -771,6 +774,10 @@ pub struct Variable {
     pub display_unit: Option<String>,
     /// Optional declaration description string (`"..."` after declaration).
     pub description: Option<String>,
+    /// Vendor annotations (`__Name(...)`) of the declaring component
+    /// (SPEC_0022 ANN-018).
+    #[serde(default)]
+    pub vendor_annotations: rumoca_core::VendorAnnotations,
     /// State selection hint.
     pub state_select: StateSelect,
 
@@ -938,6 +945,7 @@ impl Variable {
             unit: None,
             display_unit: None,
             description: None,
+            vendor_annotations: rumoca_core::VendorAnnotations::default(),
             state_select: StateSelect::default(),
             binding: None,
             binding_from_modification: false,

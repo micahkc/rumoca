@@ -244,6 +244,7 @@ pub(crate) fn create_flat_variable(
         unit: instance.unit.clone(),
         display_unit: instance.display_unit.clone(),
         description: instance.description.clone(),
+        vendor_annotations: instance.vendor_annotations.clone(),
         state_select: instance.state_select,
         binding,
         binding_from_modification: instance.binding_from_modification,

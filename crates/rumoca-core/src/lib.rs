@@ -65,6 +65,7 @@ mod structured_domain;
 mod subscript;
 pub mod text_position;
 pub mod tool_config;
+mod vendor_annotation;
 pub use clock_lattice::{
     ClockLattice, ClockLatticeError, ClockLatticeErrorKind, ClockPhaseAnchor, ClockRational,
     PeriodicClockSchedule,
@@ -83,6 +84,7 @@ pub use structured_domain::{
     flatten_coordinates, row_major_coordinates, row_major_strides,
 };
 pub use subscript::Subscript;
+pub use vendor_annotation::{VendorAnnotationValue, VendorAnnotations, is_vendor_annotation_name};
 
 /// Relative tolerance used by the scheduler and lowered clock-tick predicates.
 ///

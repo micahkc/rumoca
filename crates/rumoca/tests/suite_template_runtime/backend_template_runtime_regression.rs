@@ -528,8 +528,8 @@ fn dae_template_context_exposes_checked_semantic_schema() {
     // bumped with it so template consumers see the break loudly. Version 6
     // adds checked initialization parameter definitions on top of version 5's
     // checked function owners, checked discrete ownership, and proved-projection
-    // gate.
-    assert_eq!(rendered, "rumoca.checked-dae-template:6");
+    // gate. Version 7 adds vendor annotations (SPEC_0022 ANN-018).
+    assert_eq!(rendered, "rumoca.checked-dae-template:7");
 }
 
 #[test]

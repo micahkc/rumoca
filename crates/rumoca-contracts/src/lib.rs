@@ -67,6 +67,7 @@ pub const IMPLEMENTED_CONTRACT_IDS: &[&str] = &[
     "ANN-013",
     "ANN-014",
     "ANN-017",
+    "ANN-018",
     "ARR-001",
     "ARR-002",
     "ARR-003",
@@ -476,11 +477,11 @@ mod tests {
     #[test]
     fn test_registry_has_all_contracts() {
         let registry = create_registry();
-        // SPEC_0022 defines 443 contracts
+        // SPEC_0022 defines 444 contracts
         assert_eq!(
             registry.len(),
-            443,
-            "Expected 443 contracts, got {}",
+            444,
+            "Expected 444 contracts, got {}",
             registry.len()
         );
     }
@@ -536,7 +537,7 @@ mod tests {
         );
         assert_eq!(
             registry.by_category(ContractCategory::Annotation).count(),
-            17
+            18
         );
         assert_eq!(registry.by_category(ContractCategory::Unit).count(), 9);
     }

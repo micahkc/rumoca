@@ -290,3 +290,65 @@ fn ann_017_folded_parameters_keep_their_values_in_simulation() {
         "x(1) = {actual}, expected {expected}"
     );
 }
+
+// =============================================================================
+// ANN-018: vendor annotations `__NameOfVendor(...)` carry tool data without
+// language semantics; Rumoca preserves them as plain data on the DAE
+// =============================================================================
+
+#[test]
+fn ann_018_vendor_annotations_reach_the_dae() {
+    use rumoca_core::VendorAnnotationValue as V;
+    let result = expect_success(
+        r#"
+        model Base
+            Real b annotation(__V(inherited = true));
+        end Base;
+        model M
+            extends Base;
+            parameter Real k = 1 annotation(Evaluate = true, __V(n = -2, r = 0.25));
+            Real x(start = 1, fixed = true)
+                annotation(__V(flag, s = "txt", l = {1, 2.5}, ref = a.b, o(e = -1.5)), Dialog(group = "g"));
+        equation
+            der(x) = -k * x;
+            b = x;
+            annotation(__Tool(method = "lti"), experiment(StopTime = 1));
+        end M;
+    "#,
+        "M",
+    );
+    let model = result.dae.model_annotations();
+    assert_eq!(model.len(), 1, "only `__` entries are kept: {model:?}");
+    let V::Object(tool) = model.get("__Tool").expect("model vendor annotation") else {
+        panic!("class modification becomes an object");
+    };
+    assert_eq!(tool.get("method"), Some(&V::String("lti".into())));
+    let annotations = result.dae.inspect(|view| {
+        view.variables()
+            .map(|(_, variable)| {
+                (
+                    variable.name().to_string(),
+                    variable.vendor_annotations().clone(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    });
+    let entry = |name: &str| match annotations[name].get("__V") {
+        Some(V::Object(entries)) => entries.clone(),
+        other => panic!("{name}: expected an object, got {other:?}"),
+    };
+    let x = entry("x");
+    assert_eq!(x.get("flag"), Some(&V::Boolean(true)));
+    assert_eq!(x.get("s"), Some(&V::String("txt".into())));
+    assert_eq!(
+        x.get("l"),
+        Some(&V::List(vec![V::Integer(1), V::Real(2.5)]))
+    );
+    assert_eq!(x.get("ref"), Some(&V::String("a.b".into())));
+    let V::Object(o) = x.get("o").expect("nested modification") else {
+        panic!("nested class modification becomes an object");
+    };
+    assert_eq!(o.get("e"), Some(&V::Real(-1.5)));
+    assert_eq!(entry("k").get("n"), Some(&V::Integer(-2)));
+    assert_eq!(entry("b").get("inherited"), Some(&V::Boolean(true)));
+}

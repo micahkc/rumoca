@@ -68,6 +68,7 @@ mod tests {
             unit: None,
             display_unit: None,
             description: None,
+            vendor_annotations: Default::default(),
             state_select: rumoca_core::StateSelect::default(),
             binding: None,
             binding_source: None,

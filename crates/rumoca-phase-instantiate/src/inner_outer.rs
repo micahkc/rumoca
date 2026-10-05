@@ -84,6 +84,7 @@ pub(crate) fn retry_with_synthetic_inners(
     overlay.is_partial = model.partial;
     overlay.class_type = model.class_type.clone();
     overlay.root_description = description_tokens_to_string(&model.description);
+    overlay.root_vendor_annotations = ast::vendor_annotations(&model.annotation);
     let root_instance_id = overlay.alloc_id();
 
     let mut messages: Vec<String> = Vec::new();

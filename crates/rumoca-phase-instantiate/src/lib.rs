@@ -1232,6 +1232,7 @@ fn build_instance_data(
         unit: args.attrs.unit,
         display_unit: args.attrs.display_unit,
         description: description_tokens_to_string(&args.comp.description),
+        vendor_annotations: ast::vendor_annotations(&args.comp.annotation),
         state_select: args.attrs.state_select,
         binding: args.binding,
         binding_source: args.binding_source,

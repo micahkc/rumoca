@@ -63,6 +63,8 @@ pub(super) struct VariableAttributesInput {
     pub(super) unit: Option<String>,
     pub(super) state_select: rumoca_core::StateSelect,
     pub(super) description: Option<String>,
+    #[serde(default)]
+    pub(super) vendor_annotations: rumoca_core::VendorAnnotations,
     pub(super) causality: VariableCausality,
     pub(super) is_tunable: bool,
     pub(super) is_held: bool,

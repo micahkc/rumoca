@@ -597,6 +597,10 @@ pub struct InstanceData {
     pub display_unit: Option<String>,
     /// Optional declaration description string (`"..."` after component declaration).
     pub description: Option<String>,
+    /// Vendor annotations (`__Name(...)`) of the declaring component
+    /// (SPEC_0022 ANN-018).
+    #[serde(default)]
+    pub vendor_annotations: rumoca_core::VendorAnnotations,
     /// State selection hint.
     pub state_select: StateSelect,
 
@@ -698,6 +702,7 @@ impl Default for InstanceData {
             unit: None,
             display_unit: None,
             description: None,
+            vendor_annotations: rumoca_core::VendorAnnotations::default(),
             state_select: StateSelect::default(),
             binding: None,
             binding_source: None,
@@ -874,6 +879,9 @@ pub struct InstanceOverlay {
     pub class_type: ClassType,
     /// Optional description string from the root class declaration.
     pub root_description: Option<String>,
+    /// Vendor annotations (`__Name(...)`) of the root class (SPEC_0022 ANN-018).
+    #[serde(default)]
+    pub root_vendor_annotations: rumoca_core::VendorAnnotations,
     /// Disabled conditional components (MLS §4.8).
     /// Contains structured instance component paths whose conditions evaluated to false.
     /// These components and their sub-components should be excluded from flattening.

@@ -216,17 +216,21 @@ fn render_dae_context(
     model_name: Option<&str>,
 ) -> Result<String, CodegenError> {
     let dae_value = dae_template_value(dae_model)?;
+    // `model_annotations` mirrors `dae.model_annotations` (SPEC_0022 ANN-018).
+    let model_annotations = dae_value.get_attr("model_annotations")?;
     let rendered = match model_name {
         Some(name) => tmpl.render(minijinja::context! {
             dae => dae_value.clone(),
             ir => dae_value,
             ir_kind => "dae",
             model_name => name,
+            model_annotations,
         }),
         None => tmpl.render(minijinja::context! {
             dae => dae_value.clone(),
             ir => dae_value,
             ir_kind => "dae",
+            model_annotations,
         }),
     };
     rendered.map_err(|error| dae_diagnostics::render_error(dae_model, error))

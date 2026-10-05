@@ -38,6 +38,37 @@ The repository ships a complete worked example:
 `examples/codegen/checked_dae_report/target.toml` renders a readable report
 from the canonical checked DAE projection.
 
+## Vendor Annotations
+
+Annotation entries whose name starts with `__` (MLS §18.1 vendor annotations,
+e.g. `__MyTool(...)`) are preserved for DAE templates as plain JSON-shaped
+data (SPEC_0022 ANN-018):
+
+- `variable.attributes.vendor_annotations` — the entries written on the
+  variable's declaring component;
+- `model_annotations` (also `dae.model_annotations`) — the entries written on
+  the compiled model class. Solve-IR targets that expose `dae` read
+  `dae.model_annotations`.
+
+```modelica
+Real x annotation(__V(a = 1, b(c = "x", d = {1, 2}), flag, e = true, ref = {px, py}));
+```
+
+becomes
+
+```json
+{"__V": {"a": 1, "b": {"c": "x", "d": [1, 2]}, "flag": true, "e": true, "ref": ["px", "py"]}}
+```
+
+A class modification becomes an object; literals become numbers (integers
+stay integers), strings, and booleans; `{...}` becomes a list; a component
+reference becomes its dotted name; a negated number stays a number; a bare
+name (or an empty modification `name()`) becomes `true`; any other expression
+becomes its Modelica source text. A component inherited through `extends`
+carries the annotations of its declaration. Annotations on a record or model
+component are not copied to its fields. The compiler assigns these entries no
+meaning.
+
 ## Design Rule: Language Knowledge Lives in Targets
 
 Rumoca's compiler phases are deliberately target-agnostic: no Rust code

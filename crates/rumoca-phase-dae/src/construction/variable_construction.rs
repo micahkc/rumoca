@@ -325,6 +325,7 @@ fn lower_variable_attributes<'dae>(
         unit: variable.flat.unit.clone(),
         state_select: variable.flat.state_select,
         description: variable.flat.description.clone(),
+        vendor_annotations: variable.flat.vendor_annotations.clone(),
         causality,
         is_tunable: matches!(variable.role, RuntimeVariableRole::Parameter)
             && !derived_parameter

@@ -186,6 +186,20 @@ thread_local! {
     /// once per token, and no token owns a copy of the path.
     static PARSE_SOURCE_ID: RefCell<Option<(Arc<PathBuf>, rumoca_core::SourceId)>> =
         const { RefCell::new(None) };
+
+    /// True between the `annotation` keyword and the end of its class
+    /// modification. Annotation clauses do not nest, so one flag suffices.
+    static IN_ANNOTATION_CLAUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the parser is converting the class modification of an annotation
+/// clause, where a bare element name is kept (MLS §18.1, SPEC_0022 ANN-018).
+pub(crate) fn in_annotation_clause() -> bool {
+    IN_ANNOTATION_CLAUSE.with(std::cell::Cell::get)
+}
+
+fn set_in_annotation_clause(value: bool) {
+    IN_ANNOTATION_CLAUSE.with(|cell| cell.set(value));
 }
 
 /// Resolve the `SourceId` for a parol token path, reusing the per-file memo.
@@ -218,6 +232,7 @@ impl ParserSourceContext {
         PARSE_SOURCE_ID.with(|cell| {
             *cell.borrow_mut() = Some((path, source_id));
         });
+        set_in_annotation_clause(false);
         Self { source_id }
     }
 }
@@ -227,6 +242,7 @@ impl Drop for ParserSourceContext {
         PARSE_SOURCE_ID.with(|cell| {
             *cell.borrow_mut() = None;
         });
+        set_in_annotation_clause(false);
     }
 }
 
@@ -286,6 +302,16 @@ impl Display for ModelicaGrammar<'_> {
 impl<'t> modelica_grammar_trait::ModelicaGrammarTrait for ModelicaGrammar<'t> {
     fn stored_definition(&mut self, arg: &modelica_grammar_trait::StoredDefinition) -> Result<()> {
         self.modelica = Some(arg.try_into()?);
+        Ok(())
+    }
+
+    fn annotation(&mut self, _arg: &modelica_grammar_trait::Annotation) -> Result<()> {
+        set_in_annotation_clause(true);
+        Ok(())
+    }
+
+    fn annotation_clause(&mut self, _arg: &modelica_grammar_trait::AnnotationClause) -> Result<()> {
+        set_in_annotation_clause(false);
         Ok(())
     }
 

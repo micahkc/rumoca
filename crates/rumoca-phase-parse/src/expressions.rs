@@ -869,8 +869,19 @@ fn convert_element_modification(
                 }
             }
         },
-        // An element modification without a modification (a bare name,
-        // MLS §18.2) is dropped here: representing it as a ComponentReference
+        // Inside an annotation clause a bare name is kept as an empty class
+        // modification so vendor annotations (`__V(flag)`) retain it
+        // (SPEC_0022 ANN-018).
+        None if crate::in_annotation_clause() => Ok(rumoca_ir_ast::Expression::ClassModification {
+            span: target.span,
+            target,
+            modifications: Vec::new(),
+            each_flags: Vec::new(),
+            final_flags: Vec::new(),
+            redeclare_flags: Vec::new(),
+        }),
+        // Elsewhere an element modification without a modification (a bare
+        // name, MLS §18.2) is dropped: representing it as a ComponentReference
         // corrupts modification consumers that treat entries as values
         // (dimension evaluation of MSL table blocks). Preserving it needs a
         // dedicated AST node (see ANN-002 blocker note).
