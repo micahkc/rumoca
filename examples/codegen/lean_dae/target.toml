@@ -1,0 +1,39 @@
+version = 1
+ir = "dae"
+name = "lean-dae"
+description = "Lean 4 + Mathlib specification of the DAE over ℝ: Equations, IsSolution (HasDerivAt), parameter bindings, initial conditions"
+execution_mode = "source-transform"
+deployment_class = "symbolic"
+readiness_level = 0
+completion_message = """Lean 4 specification package written to: {{ out_dir }}
+Build: cd {{ out_dir }} && lake exe cache get && lake build
+(or copy Rumoca/ and <Model>.lean into an existing Mathlib project)"""
+
+[capabilities]
+continuous_states = true
+residual_equations = true
+structured_equation_families = true
+external_functions = false
+external_tables = false
+random = false
+initialization = false
+events = false
+runtime_events = false
+clocks = false
+dynamic_ranges = false
+
+[[files]]
+path = "lakefile.toml"
+template = "lakefile.toml.jinja"
+
+[[files]]
+path = "lean-toolchain"
+template = "lean-toolchain.jinja"
+
+[[files]]
+path = "Rumoca/Prelude.lean"
+template = "prelude.lean.jinja"
+
+[[files]]
+path = "{{ model_name | sanitize }}.lean"
+template = "model.lean.jinja"

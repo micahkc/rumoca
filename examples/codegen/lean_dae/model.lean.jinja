@@ -1,0 +1,362 @@
+{#- ---------------------------------------------------------------- names -#}
+{%- set lean_keywords = ["at", "by", "do", "else", "end", "fun", "from", "have", "if", "in", "let", "match", "then", "show", "with", "where", "for", "theorem", "def", "structure", "namespace", "section", "open", "import", "instance", "class", "variable", "universe", "example", "abbrev", "deriving", "mut", "return", "try", "catch", "finally", "unless", "calc", "suffices", "obtain", "Type", "Prop", "Sort", "local", "private", "protected", "noncomputable", "partial", "unsafe", "macro", "syntax", "notation", "λ", "Π", "Σ", "∀", "∃"] -%}
+{%- macro ident(name) -%}
+{%- set s = name | string -%}
+{%- if s in lean_keywords or "." in s or "[" in s or "]" in s or "'" in s or " " in s or "$" in s or "(" in s or "," in s or "-" in s or s[:1] in ["0","1","2","3","4","5","6","7","8","9"] -%}«{{ s }}»
+{%- else -%}{{ s }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro dims_of(id) -%}{{ dae.expressions[id].value_type.dimensions | length }}{%- endmacro -%}
+
+{%- macro lean_type(type_id, provenance) -%}
+{%- set ty = dae.value_types[type_id].value_type -%}
+{%- if ty.scalar != "real" -%}{{ fail_at("unsupported-feature:lean-dae-scalar:" ~ ty.scalar, provenance) }}
+{%- elif ty.dimensions | length == 0 -%}ℝ
+{%- elif ty.dimensions | length == 1 -%}Fin {{ ty.dimensions[0] }} → ℝ
+{%- elif ty.dimensions | length == 2 -%}Matrix (Fin {{ ty.dimensions[0] }}) (Fin {{ ty.dimensions[1] }}) ℝ
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-rank:" ~ (ty.dimensions | length), provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro group_of(role) -%}
+{%- if role in ["parameter", "constant"] -%}p
+{%- elif role == "input" -%}u
+{%- elif role == "state" -%}x
+{%- elif role in ["algebraic", "output"] -%}y
+{%- else -%}?
+{%- endif -%}
+{%- endmacro -%}
+
+{#- ---------------------------------------------------------- expressions -#}
+{#- Rendering is precedence-aware: `expr(id, ctx)` parenthesizes only when the
+    expression binds looser than its context `ctx` (Lean precedence levels). -#}
+{%- macro num(s) -%}{{ s }}{%- endmacro -%}
+
+{#- A binder `i in 1:n` (step 1) quantifies over `Fin n`; its Modelica value is `i + 1`. -#}
+{%- macro fin_binder(c) -%}
+{%- set bd = dae.domains[c.domain].domain.binders[c.ordinal] -%}
+{%- if bd.lower == 1 and bd.step == 1 and bd.upper > 0 -%}yes{%- endif -%}
+{%- endmacro -%}
+
+{%- macro coordinate(c, provenance) -%}
+{%- if c.kind in ["parameter", "input", "state", "algebraic"] -%}
+{%- set v = dae.variables[c.id] -%}
+{%- set g = group_of(v.role) -%}
+{%- if g == "?" -%}{{ fail_at("unsupported-feature:lean-dae-role:" ~ v.role, provenance) }}{%- endif -%}
+{{ g }}.{{ ident(v.name) }}
+{%- elif c.kind == "derivative" -%}dx.{{ ident(dae.variables[c.id].name) }}
+{%- elif c.kind == "time" -%}t
+{%- elif c.kind == "binder" -%}
+{%- set name = ident(dae.domains[c.domain].domain.binders[c.ordinal].display_name) -%}
+{%- if fin_binder(c) == "yes" -%}((({{ name }} : ℕ) + 1 : ℕ)){%- else -%}{{ name }}{%- endif -%}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-coordinate:" ~ c.kind, provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro is_int_literal(id) -%}
+{%- set o = dae.expressions[id].operation -%}
+{%- if o.kind == "literal" and o.value.integer is defined -%}yes{%- endif -%}
+{%- endmacro -%}
+
+{#- subscript position `pos` of `base`: literal k → `k-1`, whole-range Fin binder → `i` -#}
+{%- macro direct_subscript(base, pos, sid) -%}
+{%- set o = dae.expressions[sid].operation -%}
+{%- if o.kind == "literal" and o.value.integer is defined -%}{{ o.value.integer - 1 }}
+{%- elif o.kind == "coordinate" and o.coordinate.kind == "binder" and fin_binder(o.coordinate) == "yes" and dae.domains[o.coordinate.domain].domain.binders[o.coordinate.ordinal].upper == dae.expressions[base].value_type.dimensions[pos] -%}{{ ident(dae.domains[o.coordinate.domain].domain.binders[o.coordinate.ordinal].display_name) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro index_expr(e, op) -%}
+{%- set ns = namespace(direct=true) -%}
+{%- for s in op.subscripts -%}
+{%- if s.kind != "index" -%}{{ fail_at("unsupported-feature:lean-dae-subscript:" ~ s.kind, e.provenance) }}{%- endif -%}
+{%- if direct_subscript(op.base, loop.index0, s.expression) == "" -%}{%- set ns.direct = false -%}{%- endif -%}
+{%- endfor -%}
+{%- if ns.direct -%}
+{{ expr(op.base, 1024) }}{% for s in op.subscripts %} {{ direct_subscript(op.base, loop.index0, s.expression) }}{% endfor %}
+{%- elif dae.expressions[op.base].value_type.dimensions | length == 1 and op.subscripts | length == 1 -%}
+Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-dynamic-subscript", e.provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- infix operator for `multiply` by operand ranks, with its precedence and operand contexts -#}
+{%- macro mul_symbol(l, r) -%}
+{%- if l == 0 and r == 0 -%}*
+{%- elif l == 0 or r == 0 -%}•
+{%- elif l == 1 and r == 1 -%}⬝ᵥ
+{%- elif l == 2 and r == 1 -%}*ᵥ
+{%- elif l == 1 and r == 2 -%}ᵥ*
+{%- elif l == 2 and r == 2 -%}*
+{%- else -%}?
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro prec(id) -%}
+{%- set e = dae.expressions[id] -%}
+{%- set op = e.operation -%}
+{%- if op.kind == "literal" -%}
+  {%- if (op.value.real is defined and op.value.real < 0) or (op.value.integer is defined and op.value.integer < 0) -%}65{%- else -%}1024{%- endif -%}
+{%- elif op.kind == "coordinate" -%}1024
+{%- elif op.kind == "unary" -%}
+  {%- if op.operator == "plus" -%}{{ prec(op.operand) }}{%- elif op.operator == "not" -%}40{%- else -%}65{%- endif -%}
+{%- elif op.kind == "binary" -%}
+  {%- set o = op.operator -%}
+  {%- set l = dims_of(op.lhs) | int -%}{%- set r = dims_of(op.rhs) | int -%}
+  {%- if o in ["add", "subtract", "elementwise_add", "elementwise_subtract"] -%}65
+  {%- elif o == "multiply" or (o == "elementwise_multiply" and (l == 0 or r == 0)) -%}
+    {%- set sym = mul_symbol(l, r) -%}{%- if sym == "*" -%}70{%- elif sym == "⬝ᵥ" -%}72{%- else -%}73{%- endif -%}
+  {%- elif o == "elementwise_multiply" -%}{%- if l == 1 -%}70{%- else -%}100{%- endif -%}
+  {%- elif o in ["divide", "elementwise_divide"] -%}{%- if l != 0 and r == 0 -%}73{%- else -%}70{%- endif -%}
+  {%- elif o in ["power", "elementwise_power"] -%}75
+  {%- elif o in ["equal", "not_equal", "less", "less_equal", "greater", "greater_equal"] -%}50
+  {%- elif o == "and" -%}35
+  {%- elif o == "or" -%}30
+  {%- else -%}0
+  {%- endif -%}
+{%- elif op.kind == "conditional" -%}0
+{%- elif op.kind == "array" -%}{%- if e.value_type.dimensions | length == 2 -%}1023{%- else -%}1024{%- endif -%}
+{%- elif op.kind == "index" -%}1023
+{%- elif op.kind == "builtin" -%}
+  {%- if op.builtin in ["no_event", "homotopy"] -%}{{ prec(op.arguments[0]) }}
+  {%- elif op.builtin == "smooth" -%}{{ prec(op.arguments[1]) }}
+  {%- elif op.builtin in ["abs", "transpose", "zeros", "identity"] -%}1024
+  {%- elif op.builtin == "sum" -%}0
+  {%- else -%}1023
+  {%- endif -%}
+{%- else -%}0
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro binary(e, op) -%}
+{%- set o = op.operator -%}
+{%- set l = dims_of(op.lhs) | int -%}
+{%- set r = dims_of(op.rhs) | int -%}
+{%- if o in ["add", "elementwise_add", "subtract", "elementwise_subtract"] -%}
+{%- if l != r -%}{{ fail_at("unsupported-feature:lean-dae-broadcast-" ~ o, e.provenance) }}{%- endif -%}
+{{ expr(op.lhs, 65) }} {{ "+" if o in ["add", "elementwise_add"] else "-" }} {{ expr(op.rhs, 66) }}
+{%- elif o == "multiply" or (o == "elementwise_multiply" and (l == 0 or r == 0)) -%}
+{%- set sym = mul_symbol(l, r) -%}
+{%- if sym == "?" -%}{{ fail_at("unsupported-feature:lean-dae-multiply-shape", e.provenance) }}
+{%- elif sym == "*" -%}{{ expr(op.lhs, 70) }} * {{ expr(op.rhs, 71) }}
+{%- elif sym == "•" and l == 0 -%}{{ expr(op.lhs, 74) }} • {{ expr(op.rhs, 73) }}
+{%- elif sym == "•" -%}{{ expr(op.rhs, 74) }} • {{ expr(op.lhs, 73) }}
+{%- else -%}{{ expr(op.lhs, 74) }} {{ sym }} {{ expr(op.rhs, 74) }}
+{%- endif -%}
+{%- elif o == "elementwise_multiply" -%}
+{%- if l == 1 -%}{{ expr(op.lhs, 70) }} * {{ expr(op.rhs, 71) }}
+{%- else -%}{{ expr(op.lhs, 101) }} ⊙ {{ expr(op.rhs, 101) }}
+{%- endif -%}
+{%- elif o in ["divide", "elementwise_divide"] -%}
+{%- if r != 0 and o == "divide" -%}{{ fail_at("unsupported-feature:lean-dae-divide-by-array", e.provenance) }}
+{%- elif l == 0 and r == 0 -%}{{ expr(op.lhs, 70) }} / {{ expr(op.rhs, 71) }}
+{%- elif r == 0 -%}{{ expr(op.rhs, 1024) }}⁻¹ • {{ expr(op.lhs, 73) }}
+{%- elif l == 1 and r == 1 -%}{{ expr(op.lhs, 70) }} / {{ expr(op.rhs, 71) }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-elementwise-divide-shape", e.provenance) }}
+{%- endif -%}
+{%- elif o in ["power", "elementwise_power"] -%}
+{%- if l != 0 or r != 0 -%}{{ fail_at("unsupported-feature:lean-dae-array-power", e.provenance) }}
+{%- elif is_int_literal(op.rhs) == "yes" and dae.expressions[op.rhs].operation.value.integer >= 0 -%}{{ expr(op.lhs, 76) }} ^ {{ dae.expressions[op.rhs].operation.value.integer }}
+{%- else -%}{{ expr(op.lhs, 76) }} ^ ({{ expr(op.rhs, 0) }} : ℝ)
+{%- endif -%}
+{%- elif o in ["equal", "not_equal", "less", "less_equal", "greater", "greater_equal"] -%}
+{{ expr(op.lhs, 51) }} {{ {"equal": "=", "not_equal": "≠", "less": "<", "less_equal": "≤", "greater": ">", "greater_equal": "≥"}[o] }} {{ expr(op.rhs, 51) }}
+{%- elif o == "and" -%}{{ expr(op.lhs, 36) }} ∧ {{ expr(op.rhs, 35) }}
+{%- elif o == "or" -%}{{ expr(op.lhs, 31) }} ∨ {{ expr(op.rhs, 30) }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-binary:" ~ o, e.provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro builtin(e, op, ctx) -%}
+{%- set a = op.arguments -%}
+{%- set b = op.builtin -%}
+{%- set scalar_args = namespace(ok=true) -%}
+{%- for arg in a %}{% if dims_of(arg) | int != 0 %}{% set scalar_args.ok = false %}{% endif %}{% endfor -%}
+{%- if b in ["no_event", "homotopy"] -%}{{ expr(a[0], ctx) }}
+{%- elif b == "smooth" -%}{{ expr(a[1], ctx) }}
+{%- elif b == "transpose" -%}{{ expr(a[0], 1025) }}ᵀ
+{%- elif b == "cross" -%}crossProduct {{ expr(a[0], 1024) }} {{ expr(a[1], 1024) }}
+{%- elif b == "skew" -%}Rumoca.skew {{ expr(a[0], 1024) }}
+{%- elif b == "sum" and dims_of(a[0]) | int == 1 -%}∑ k, {{ expr(a[0], 1024) }} k
+{%- elif b == "zeros" -%}(0 : {{ lean_type(e.value_type_id, e.provenance) }})
+{%- elif b == "identity" -%}(1 : {{ lean_type(e.value_type_id, e.provenance) }})
+{%- elif not scalar_args.ok -%}{{ fail_at("unsupported-feature:lean-dae-array-builtin:" ~ b, e.provenance) }}
+{%- elif b in ["sin", "cos", "tan", "exp", "log", "sqrt", "sinh", "cosh", "tanh"] -%}Real.{{ b }} {{ expr(a[0], 1024) }}
+{%- elif b == "asin" -%}Real.arcsin {{ expr(a[0], 1024) }}
+{%- elif b == "acos" -%}Real.arccos {{ expr(a[0], 1024) }}
+{%- elif b == "atan" -%}Real.arctan {{ expr(a[0], 1024) }}
+{%- elif b == "log10" -%}Real.logb 10 {{ expr(a[0], 1024) }}
+{%- elif b == "abs" -%}|{{ expr(a[0], 0) }}|
+{%- elif b == "sign" -%}Rumoca.sign {{ expr(a[0], 1024) }}
+{%- elif b == "atan2" -%}Rumoca.atan2 {{ expr(a[0], 1024) }} {{ expr(a[1], 1024) }}
+{%- elif b in ["min", "max"] and a | length == 2 -%}{{ b }} {{ expr(a[0], 1024) }} {{ expr(a[1], 1024) }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-builtin:" ~ b, e.provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro raw(id, ctx) -%}
+{%- set e = dae.expressions[id] -%}
+{%- set op = e.operation -%}
+{%- if op.kind == "literal" -%}
+  {%- if op.value.real is defined -%}{{ op.value.real }}
+  {%- elif op.value.integer is defined -%}{{ op.value.integer }}
+  {%- elif op.value.boolean is defined -%}{{ "True" if op.value.boolean else "False" }}
+  {%- else -%}{{ fail_at("unsupported-feature:lean-dae-literal", e.provenance) }}
+  {%- endif -%}
+{%- elif op.kind == "coordinate" -%}{{ coordinate(op.coordinate, e.provenance) }}
+{%- elif op.kind == "unary" -%}
+  {%- if op.operator == "plus" -%}{{ expr(op.operand, ctx) }}
+  {%- elif op.operator == "negate" -%}-{{ expr(op.operand, 75) }}
+  {%- elif op.operator == "not" -%}¬{{ expr(op.operand, 40) }}
+  {%- else -%}{{ fail_at("unsupported-feature:lean-dae-unary:" ~ op.operator, e.provenance) }}
+  {%- endif -%}
+{%- elif op.kind == "binary" -%}{{ binary(e, op) }}
+{%- elif op.kind == "conditional" -%}
+  {%- for ordinal in range(0, op.operands | length - 1, 2) -%}
+    {{ "if" if loop.first else " else if" }} {{ expr(op.operands[ordinal], 0) }} then {{ expr(op.operands[ordinal + 1], 0) }}
+  {%- endfor -%}
+  {{ " else " }}{{ expr(op.operands[op.operands | length - 1], 0) }}
+{%- elif op.kind == "array" -%}
+  {%- if e.value_type.dimensions | length == 2 -%}Matrix.of ![{% for el in op.elements %}{{ expr(el, 0) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+  {%- else -%}![{% for el in op.elements %}{{ expr(el, 0) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+  {%- endif -%}
+{%- elif op.kind == "index" -%}{{ index_expr(e, op) }}
+{%- elif op.kind == "builtin" -%}{{ builtin(e, op, ctx) }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-expression:" ~ op.kind, e.provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro expr(id, ctx) -%}
+{%- set pass_through = dae.expressions[id].operation.kind in ["unary"] and dae.expressions[id].operation.operator == "plus" -%}
+{%- if not pass_through and (prec(id) | int) < ctx -%}({{ raw(id, 0) }}){%- else -%}{{ raw(id, ctx) }}{%- endif -%}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------------ equations -#}
+{%- macro residual(id) -%}
+{%- set op = dae.expressions[id].operation -%}
+{%- if op.kind == "binary" and op.operator in ["subtract", "elementwise_subtract"] -%}
+{{ expr(op.lhs, 51) }} = {{ expr(op.rhs, 51) }}
+{%- else -%}
+{{ expr(id, 51) }} = 0
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro owner_prop(owner) -%}
+{%- if owner.kind == "residual" -%}{{ residual(owner.residual) }}
+{%- elif owner.kind == "structured" -%}
+{%- set body -%}{% for body in owner.bodies %}{{ residual(body) }}{{ " ∧ " if not loop.last else "" }}{% endfor %}{%- endset -%}
+{#- a binder the body never mentions (vector equations arrive as a family over
+    an unused `__array_i` index) is dropped rather than quantified vacuously -#}
+{%- for binder in dae.domains[owner.domain].domain.binders if ident(binder.display_name) in body -%}
+{%- if binder.lower == 1 and binder.step == 1 and binder.upper > 0 -%}
+∀ {{ ident(binder.display_name) }} : Fin {{ binder.upper }}, {% else -%}
+∀ {{ ident(binder.display_name) }} : ℕ, {{ binder.lower }} ≤ {{ ident(binder.display_name) }} → {{ ident(binder.display_name) }} ≤ {{ binder.upper }} →{% if binder.step != 1 %} ({{ ident(binder.display_name) }} - {{ binder.lower }}) % {{ binder.step }} = 0 →{% endif %} {% endif -%}
+{%- endfor -%}
+{{ body }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-equation-owner:" ~ owner.kind, owner.provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- value-equation `lhs = e` with scalar `e` broadcast over an array `lhs` -#}
+{%- macro assign_prop(lhs, rank, id) -%}
+{%- set er = dims_of(id) | int -%}
+{%- if rank == er -%}{{ lhs }} = {{ expr(id, 51) }}
+{%- elif er == 0 and rank == 1 -%}(∀ i, {{ lhs }} i = {{ expr(id, 51) }})
+{%- elif er == 0 and rank == 2 -%}(∀ i j, {{ lhs }} i j = {{ expr(id, 51) }})
+{%- else -%}{{ fail("unsupported-feature:lean-dae-attribute-shape") }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro structure(name, doc, roles) -%}
+/-- {{ doc }} -/
+structure {{ name }} where
+{%- for v in dae.variables if v.role in roles %}
+{%- if v.attributes.description is not none or v.attributes.unit is not none %}
+  /-- {% if v.attributes.description is not none %}{{ v.attributes.description }}{% endif %}{% if v.attributes.unit is not none %} [{{ v.attributes.unit }}]{% endif %} -/
+{%- endif %}
+  {{ ident(v.name) }} : {{ lean_type(v.value_type_id, v.declaration) }}
+{%- endfor %}
+{%- endmacro -%}
+
+{%- set n = model_name | sanitize -%}
+{%- for v in dae.variables -%}
+{%- if group_of(v.role) == "?" -%}{{ fail_at("unsupported-feature:lean-dae-role:" ~ v.role, v.declaration) }}{%- endif -%}
+{%- endfor -%}
+{%- if dae.functions | length > 0 -%}{{ fail("unsupported-feature:lean-dae-functions") }}{%- endif -%}
+{%- if dae.systems.initialization.owners | length > 0 -%}{{ fail("unsupported-feature:lean-dae-initial-equations") }}{%- endif -%}
+/-
+Generated by Rumoca - Lean 4 / Mathlib specification of `{{ model_name }}`
+from the checked DAE IR.
+
+* `Equations t p u x dx y` : the continuous equations at one instant
+  (`dx` holds the time derivatives of the states).
+* `IsSolution p u x y`     : trajectories `x`, `y` satisfy the model under input `u`.
+* `Params.Bound p`         : the parameter values bound in the model.
+* `Initial p x₀`           : the `fixed = true` start values.
+
+Arrays are `Fin n → ℝ` / `Matrix (Fin m) (Fin n) ℝ`; Modelica `v[k]` is `v (k-1)`.
+-/
+import Rumoca.Prelude
+
+set_option linter.unusedVariables false
+
+namespace {{ n }}
+open Matrix
+
+{{ structure("Params", "Parameters and constants.", ["parameter", "constant"]) }}
+
+{{ structure("Inputs", "Inputs.", ["input"]) }}
+
+{{ structure("States", "Differentiated variables (also used for their derivatives).", ["state"]) }}
+
+{{ structure("Algebraics", "Algebraic (non-differentiated) variables.", ["algebraic", "output"]) }}
+
+/-- The parameter bindings of the model. -/
+def Params.Bound (p : Params) : Prop :=
+{%- set ns = namespace(any=false) %}
+{%- for v in dae.variables if v.role in ["parameter", "constant"] and v.attributes.binding is not none %}
+  {{ "" if not ns.any else "∧ " }}{{ assign_prop("p." ~ ident(v.name), dae.value_types[v.value_type_id].value_type.dimensions | length, v.attributes.binding) }}
+{%- set ns.any = true %}
+{%- endfor %}
+{%- if not ns.any %}
+  True
+{%- endif %}
+
+/-- Initial conditions: the `fixed = true` start values of the states. -/
+def Initial (p : Params) (x : States) : Prop :=
+{%- set ns = namespace(any=false) %}
+{%- for v in dae.variables if v.role == "state" and v.attributes.fixed == true and v.attributes.start is not none %}
+  {{ "" if not ns.any else "∧ " }}{{ assign_prop("x." ~ ident(v.name), dae.value_types[v.value_type_id].value_type.dimensions | length, v.attributes.start) }}
+{%- set ns.any = true %}
+{%- endfor %}
+{%- if not ns.any %}
+  True
+{%- endif %}
+
+/-- The continuous equations of `{{ model_name }}` at time `t`. -/
+def Equations (t : ℝ) (p : Params) (u : Inputs) (x dx : States) (y : Algebraics) : Prop :=
+{%- for owner in dae.systems.continuous.owners %}
+  {%- set prop = owner_prop(owner) %}
+  {{ "" if loop.first else "∧ " }}{% if prop[:1] == "∀" %}({{ prop }}){% else %}{{ prop }}{% endif %}
+{%- else %}
+  True
+{%- endfor %}
+
+/-- `x`, `y` is a solution of `{{ model_name }}` under input `u`: every state
+component has derivative `dx t` at every `t`, and the equations hold. -/
+def IsSolution (p : Params) (u : ℝ → Inputs) (x : ℝ → States) (y : ℝ → Algebraics) : Prop :=
+  ∃ dx : ℝ → States, ∀ t : ℝ,
+{%- for v in dae.variables if v.role == "state" %}
+{%- set rank = dae.value_types[v.value_type_id].value_type.dimensions | length %}
+{%- if rank == 0 %}
+    HasDerivAt (fun s => (x s).{{ ident(v.name) }}) (dx t).{{ ident(v.name) }} t ∧
+{%- elif rank == 1 %}
+    (∀ i, HasDerivAt (fun s => (x s).{{ ident(v.name) }} i) ((dx t).{{ ident(v.name) }} i) t) ∧
+{%- else %}
+    (∀ i j, HasDerivAt (fun s => (x s).{{ ident(v.name) }} i j) ((dx t).{{ ident(v.name) }} i j) t) ∧
+{%- endif %}
+{%- endfor %}
+    Equations t p (u t) (x t) (dx t) (y t)
+
+end {{ n }}
