@@ -268,6 +268,16 @@ Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
 {%- endif -%}
 {%- endmacro -%}
 
+{%- macro lean_str(s) -%}"{{ s | string | replace("\\", "\\\\") | replace('"', '\\"') }}"{%- endmacro -%}
+
+{%- macro names_def(name, doc, roles) -%}
+/-- {{ doc }} -/
+def {{ name }} : List String := [{% for v in dae.variables if v.role in roles %}{{ lean_str(v.name) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+{%- endmacro -%}
+
+{#- `.2` repeated `k` times: the tail after the first `k` conjuncts -#}
+{%- macro tail(k) -%}{% for _ in range(k) %}.2{% endfor %}{%- endmacro -%}
+
 {%- macro structure(name, doc, roles) -%}
 /-- {{ doc }} -/
 structure {{ name }} where
@@ -292,6 +302,9 @@ from the checked DAE IR.
 * `Equations t p u x dx y` : the continuous equations at one instant
   (`dx` holds the time derivatives of the states).
 * `IsSolution p u x y`     : trajectories `x`, `y` satisfy the model under input `u`.
+* `IsSolutionOn p u x y T` : the same on `[0, T]`, with continuity on `[0, T]`
+  and right derivatives on `[0, T)` (admits step inputs).
+* `paramNames`, `inputNames`, `stateNames`, `algebraicNames` : Modelica names.
 * `Params.Bound p`         : the parameter values bound in the model.
 * `Initial p x₀`           : the `fixed = true` start values.
 
@@ -311,6 +324,14 @@ open Matrix
 {{ structure("States", "Differentiated variables (also used for their derivatives).", ["state"]) }}
 
 {{ structure("Algebraics", "Algebraic (non-differentiated) variables.", ["algebraic", "output"]) }}
+
+{{ names_def("paramNames", "Modelica names of the parameters and constants, in declaration order.", ["parameter", "constant"]) }}
+
+{{ names_def("inputNames", "Modelica names of the inputs, in declaration order.", ["input"]) }}
+
+{{ names_def("stateNames", "Modelica names of the states, in declaration order.", ["state"]) }}
+
+{{ names_def("algebraicNames", "Modelica names of the algebraic variables and outputs, in declaration order.", ["algebraic", "output"]) }}
 
 /-- The parameter bindings of the model. -/
 def Params.Bound (p : Params) : Prop :=
@@ -358,5 +379,64 @@ def IsSolution (p : Params) (u : ℝ → Inputs) (x : ℝ → States) (y : ℝ �
 {%- endif %}
 {%- endfor %}
     Equations t p (u t) (x t) (dx t) (y t)
+{%- set states = dae.variables | selectattr("role", "equalto", "state") | list %}
+
+/-- `x`, `y` is a solution of `{{ model_name }}` on `[0, T]` under input `u`:
+every state component is continuous on `[0, T]` and has right derivative
+`dx t` at every `t ∈ [0, T)`, where the equations hold. Right derivatives
+admit piecewise-continuous, right-continuous inputs (steps, zero-order hold). -/
+def IsSolutionOn (p : Params) (u : ℝ → Inputs) (x : ℝ → States) (y : ℝ → Algebraics)
+    (T : ℝ) : Prop :=
+  ∃ dx : ℝ → States,
+{%- for v in states %}
+{%- set rank = dae.value_types[v.value_type_id].value_type.dimensions | length %}
+{%- if rank == 0 %}
+    ContinuousOn (fun s => (x s).{{ ident(v.name) }}) (Set.Icc 0 T) ∧
+{%- elif rank == 1 %}
+    (∀ i, ContinuousOn (fun s => (x s).{{ ident(v.name) }} i) (Set.Icc 0 T)) ∧
+{%- else %}
+    (∀ i j, ContinuousOn (fun s => (x s).{{ ident(v.name) }} i j) (Set.Icc 0 T)) ∧
+{%- endif %}
+{%- endfor %}
+    ∀ t ∈ Set.Ico 0 T,
+{%- for v in states %}
+{%- set rank = dae.value_types[v.value_type_id].value_type.dimensions | length %}
+{%- if rank == 0 %}
+      HasDerivWithinAt (fun s => (x s).{{ ident(v.name) }}) (dx t).{{ ident(v.name) }} (Set.Ici t) t ∧
+{%- elif rank == 1 %}
+      (∀ i, HasDerivWithinAt (fun s => (x s).{{ ident(v.name) }} i) ((dx t).{{ ident(v.name) }} i) (Set.Ici t) t) ∧
+{%- else %}
+      (∀ i j, HasDerivWithinAt (fun s => (x s).{{ ident(v.name) }} i j) ((dx t).{{ ident(v.name) }} i j) (Set.Ici t) t) ∧
+{%- endif %}
+{%- endfor %}
+      Equations t p (u t) (x t) (dx t) (y t)
+
+/-- A solution on all of `ℝ` is a solution on every `[0, T]`. -/
+theorem IsSolution.isSolutionOn {p : Params} {u : ℝ → Inputs} {x : ℝ → States}
+    {y : ℝ → Algebraics} (h : IsSolution p u x y) (T : ℝ) : IsSolutionOn p u x y T := by
+  obtain ⟨dx, hdx⟩ := h
+  exact ⟨dx,
+{%- for v in states %}
+{%- set rank = dae.value_types[v.value_type_id].value_type.dimensions | length %}
+{%- if rank == 0 %}
+    fun s _ => ((hdx s){{ tail(loop.index0) }}.1).continuousAt.continuousWithinAt,
+{%- elif rank == 1 %}
+    fun i s _ => ((hdx s){{ tail(loop.index0) }}.1 i).continuousAt.continuousWithinAt,
+{%- else %}
+    fun i j s _ => ((hdx s){{ tail(loop.index0) }}.1 i j).continuousAt.continuousWithinAt,
+{%- endif %}
+{%- endfor %}
+    fun t _ => ⟨
+{%- for v in states %}
+{%- set rank = dae.value_types[v.value_type_id].value_type.dimensions | length %}
+{%- if rank == 0 %}
+      ((hdx t){{ tail(loop.index0) }}.1).hasDerivWithinAt,
+{%- elif rank == 1 %}
+      fun i => ((hdx t){{ tail(loop.index0) }}.1 i).hasDerivWithinAt,
+{%- else %}
+      fun i j => ((hdx t){{ tail(loop.index0) }}.1 i j).hasDerivWithinAt,
+{%- endif %}
+{%- endfor %}
+      (hdx t){{ tail(states | length) }}⟩⟩
 
 end {{ n }}
