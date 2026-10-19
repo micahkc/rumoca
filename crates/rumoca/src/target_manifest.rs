@@ -6,14 +6,12 @@ use std::process::Command;
 
 use crate::{CompilationResult, TemplateIr, error::CompilerError};
 use anyhow::{Context, Result, bail};
-#[cfg(feature = "scheduled-sim")]
-use rumoca_compile::codegen::targets::TargetFile;
 #[cfg(test)]
 use rumoca_compile::codegen::targets::validate_solve_tensor_inventory;
 use rumoca_compile::codegen::targets::{
-    RenderedTargetFile, TargetBundle, TargetCapabilities, TargetManifest, TargetTemplateIr,
-    TargetTemplateSource, ensure_target_has_rendered_files, validate_dae_target_capabilities,
-    validate_solve_target_capabilities,
+    RenderedTargetFile, TargetBundle, TargetCapabilities, TargetFile, TargetManifest,
+    TargetTemplateIr, TargetTemplateSource, bind_template, ensure_target_has_rendered_files,
+    target_file_bindings, validate_dae_target_capabilities, validate_solve_target_capabilities,
 };
 #[cfg(any(feature = "scheduled-sim", feature = "fmu-packaging"))]
 use rumoca_compile::codegen::targets::{TargetArchiveFormat, TargetArchiveRoot, safe_target_join};
@@ -423,19 +421,42 @@ fn render_manifest_files(
 ) -> Result<Vec<RenderedTargetFile>> {
     let mut files = Vec::with_capacity(manifest.files.len());
     for file in &manifest.files {
-        let path = renderer
-            .render(result, &file.path, model_identifier)
-            .with_context(|| format!("Render target output path '{}'", file.path))?;
         let template = bundle.template_source(&file.template)?;
-        let content =
-            render_manifest_template(result, renderer, template.as_ref(), model_identifier)
-                .with_context(|| format!("Render target template '{}'", file.template))?;
-        files.push(RenderedTargetFile {
-            path: path.trim().to_string(),
-            content,
-        });
+        for binding in manifest_file_bindings(result, renderer, file, model_identifier)? {
+            let path = renderer
+                .render(
+                    result,
+                    &bind_template(&binding, &file.path),
+                    model_identifier,
+                )
+                .with_context(|| format!("Render target output path '{}'", file.path))?;
+            let content = render_manifest_template(
+                result,
+                renderer,
+                &bind_template(&binding, template.as_ref()),
+                model_identifier,
+            )
+            .with_context(|| format!("Render target template '{}'", file.template))?;
+            files.push(RenderedTargetFile {
+                path: path.trim().to_string(),
+                content,
+            });
+        }
     }
     Ok(files)
+}
+
+/// The item bindings one `[[files]]` entry renders with (a single empty one
+/// unless the entry declares `each`).
+fn manifest_file_bindings(
+    result: &CompilationResult,
+    renderer: &ManifestRenderer,
+    file: &TargetFile,
+    model_identifier: &str,
+) -> Result<Vec<String>> {
+    target_file_bindings(file, |count| {
+        renderer.render(result, count, model_identifier)
+    })
 }
 
 fn raw_template_target(target: &str) -> bool {
@@ -572,6 +593,12 @@ fn compile_manifest_package(
         .as_ref()
         .context("internal: packaged target has no [package] declaration")?;
     for file in &manifest.files {
+        if file.each.is_some() {
+            bail!(
+                "[package] targets do not support per-item `each` files (file '{}')",
+                file.path
+            );
+        }
         if file.mode.is_some() {
             bail!(
                 "[package] targets do not support per-file `mode` (file '{}'): \
@@ -634,7 +661,16 @@ fn write_manifest_files(
 ) -> Result<()> {
     std::fs::create_dir_all(out_dir)?;
     for file in &manifest.files {
-        write_manifest_file(result, renderer, bundle, file, out_dir, model_identifier)?;
+        for binding in manifest_file_bindings(result, renderer, file, model_identifier)? {
+            write_manifest_file(
+                result,
+                renderer,
+                bundle,
+                (file, &binding),
+                out_dir,
+                model_identifier,
+            )?;
+        }
     }
     Ok(())
 }
@@ -731,12 +767,16 @@ fn write_manifest_file(
     result: &CompilationResult,
     renderer: &ManifestRenderer,
     bundle: &TargetBundle,
-    file: &TargetFile,
+    (file, binding): (&TargetFile, &str),
     out_dir: &Path,
     model_identifier: &str,
 ) -> Result<()> {
     let rendered_rel_path = renderer
-        .render(result, &file.path, model_identifier)
+        .render(
+            result,
+            &bind_template(binding, &file.path),
+            model_identifier,
+        )
         .with_context(|| format!("Render target output path '{}'", file.path))?;
     let output_path = safe_target_join(out_dir, rendered_rel_path.trim())?;
     if let Some(parent) = output_path.parent() {
@@ -744,8 +784,13 @@ fn write_manifest_file(
     }
 
     let template = bundle.template_source(&file.template)?;
-    let rendered = render_manifest_template(result, renderer, template.as_ref(), model_identifier)
-        .with_context(|| format!("Render target template '{}'", file.template))?;
+    let rendered = render_manifest_template(
+        result,
+        renderer,
+        &bind_template(binding, template.as_ref()),
+        model_identifier,
+    )
+    .with_context(|| format!("Render target template '{}'", file.template))?;
     std::fs::write(&output_path, rendered)?;
     apply_manifest_file_mode(&output_path, file.mode.as_deref())?;
     eprintln!("  wrote {}", output_path.display());

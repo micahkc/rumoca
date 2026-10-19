@@ -1,8 +1,9 @@
 use super::{
-    TargetFeatureSupport, TargetManifest, TargetTemplateIr, TensorCapability,
-    TensorLayoutCapability, builtin_target_compatibility_matrix, parse_target_manifest,
-    safe_target_join, target_asset_relative_path, templates, validate_dae_target_capabilities,
-    validate_solve_target_capabilities, validate_target_manifest,
+    TargetFeatureSupport, TargetFile, TargetFileEach, TargetManifest, TargetTemplateIr,
+    TensorCapability, TensorLayoutCapability, bind_template, builtin_target_compatibility_matrix,
+    parse_target_manifest, safe_target_join, target_asset_relative_path, target_file_bindings,
+    templates, validate_dae_target_capabilities, validate_solve_target_capabilities,
+    validate_target_manifest,
 };
 use rumoca_core::{SourceMap, StructuredIndexBinder, StructuredIndexDomain, VarName};
 use rumoca_ir_dae::{
@@ -1920,5 +1921,64 @@ fn target_asset_relative_path_rejects_paths_outside_root() {
     assert!(
         error.to_string().contains("is not beneath source root"),
         "unexpected error: {error:#}"
+    );
+}
+
+fn manifest_with_each_file(ir: &str) -> anyhow::Result<TargetManifest> {
+    super::parse_target_manifest(&format!(
+        r#"
+version = 1
+ir = "{ir}"
+
+[capabilities]
+
+[[files]]
+path = "fn/{{{{ function.name }}}}.out"
+template = "fn.out.jinja"
+each = "function"
+"#
+    ))
+}
+
+#[test]
+fn each_function_file_binds_one_render_per_function() {
+    let manifest = manifest_with_each_file("dae").expect("dae targets accept `each`");
+    let file = &manifest.files[0];
+    assert_eq!(file.each, Some(TargetFileEach::Function));
+    let bindings = target_file_bindings(file, |count| {
+        assert_eq!(count, "{{ dae.functions | length }}");
+        Ok(" 2\n".to_string())
+    })
+    .expect("bindings");
+    assert_eq!(
+        bindings,
+        [
+            "{% set function = dae.functions[0] %}",
+            "{% set function = dae.functions[1] %}"
+        ]
+    );
+    assert_eq!(
+        bind_template(&bindings[1], "{{ function.name }}"),
+        "{% set function = dae.functions[1] %}{{ function.name }}"
+    );
+    let plain = TargetFile {
+        each: None,
+        ..manifest_with_each_file("dae")
+            .expect("manifest")
+            .files
+            .remove(0)
+    };
+    let plain_bindings =
+        target_file_bindings(&plain, |_| unreachable!("no count for a plain file"))
+            .expect("plain bindings");
+    assert_eq!(plain_bindings, [""]);
+}
+
+#[test]
+fn each_file_is_rejected_outside_dae_targets() {
+    let error = manifest_with_each_file("solve").expect_err("`each` is DAE-only");
+    assert!(
+        format!("{error:#}").contains("only valid for ir = \"dae\""),
+        "{error:#}"
     );
 }

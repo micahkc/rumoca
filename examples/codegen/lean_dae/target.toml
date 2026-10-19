@@ -17,7 +17,7 @@ external_functions = false
 external_tables = false
 random = false
 initialization = false
-events = false
+events = true            # if-expressions only; the templates reject when/reinit/pre
 runtime_events = false
 clocks = false
 dynamic_ranges = false
@@ -37,3 +37,9 @@ template = "prelude.lean.jinja"
 [[files]]
 path = "{{ model_name | sanitize }}.lean"
 template = "model.lean.jinja"
+
+# One shared module per Modelica function (the same template, with `function` bound).
+[[files]]
+path = "Rumoca/Fn/{% for seg in function.name | split('.') | list %}{{ seg | sanitize }}{{ '/' if not loop.last else '' }}{% endfor %}.lean"
+template = "model.lean.jinja"
+each = "function"

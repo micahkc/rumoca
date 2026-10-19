@@ -17,7 +17,22 @@ Emitted per model (namespace = model name), over `ℝ`:
 | `IsSolutionOn p u x y T : Prop` | `∃ dx`, each state component `ContinuousOn (Icc 0 T)`, and `∀ t ∈ Ico 0 T`, each component `HasDerivWithinAt … (Ici t) t` and `Equations t …` (right derivatives admit step inputs; matches dynacert's `System.IsSolution`) |
 | `theorem IsSolution.isSolutionOn` | `IsSolution p u x y → IsSolutionOn p u x y T` (generated term proof) |
 
+Functions: each Modelica function the model calls becomes one `noncomputable def`, named by
+its full Modelica path (`LieGroups.SO3.Quat.log_map`), in its own module
+`Rumoca/Fn/<path>.lean` (`Rumoca.Fn.LieGroups.SO3.Quat.log_map`). The module depends only on
+the function, so every model that calls the function gets the same text, and a lemma about it
+is proved once. Call sites in `Equations` stay calls (`LieGroups.SO3.Quat.to_DCM x.q`). A body
+is the `let` chain of its assignments in source order. A value that is assigned again gets a
+subscript (`R`, `R₁`, `R₂`, …). `if` statements become conditional expressions. Element-wise
+output assignment `v[k] := e` is `Rumoca.upd1 v k e` (`upd2` for matrices). A `for` loop is a
+`List.foldl` over `List.finRange n` (or `List.range'`), carrying the assigned value. Functions
+with several outputs, external functions, and loops that carry more than one value fail closed.
+These modules are written by a per-function `[[files]]` entry (`each = "function"`, see
+`target.toml`).
+
 Arrays: `Fin n → ℝ`, `Matrix (Fin m) (Fin n) ℝ`; Modelica `v[k]` → `v (k-1)`; `for i in 1:n` → `∀ i : Fin n`.
+A slice `v[a:s:b]` with literal bounds is `Rumoca.slice v (a-1) s k` (`k` elements; also on the
+left of an equation). `fill(c, n)` is `fun _ : Fin n => c`. `v.^n` is `fun ι => v ι ^ n`.
 Scalar·vector `•`, dot `⬝ᵥ`, mat·vec `*ᵥ`, `x^2` with a literal exponent is the monoid power `x ^ 2`
 (non-literal exponents use `Real.rpow`). `atan2` = `Complex.arg`, see `Rumoca/Prelude.lean`.
 Real literals are printed as decimals (`0.2`), which Lean reads exactly via `OfScientific`.
@@ -38,13 +53,14 @@ D=path/to/project/.lake/packages
 LP=$(for p in $D/*; do printf "%s:" $p/.lake/build/lib/lean; done)
 mkdir -p olean/Rumoca
 LEAN_PATH=$LP lean Rumoca/Prelude.lean -o olean/Rumoca/Prelude.olean
+# then each Rumoca/Fn/**.lean module, callees first, the same way
 LEAN_PATH=$LP:olean lean Model.lean -o olean/Model.olean
 ```
 
-Fails closed (render-time `unsupported-feature:lean-dae-*`) on: functions, events/when,
-discrete/Integer/Boolean variables, initial equations, slices, dynamic multi-dim subscripts,
-array-valued builtins other than transpose/cross/skew/sum/zeros/identity, matrix
-concatenation `[a, b; c, d]` (write `{{a, b}, {c, d}}`).
+Fails closed (render-time `unsupported-feature:lean-dae-*`) on: events/when,
+discrete/Integer/Boolean variables, initial equations, slices with non-literal bounds or on
+matrices, array-valued builtins other than transpose/cross/skew/sum/zeros/identity/fill, matrix
+concatenation `[a, b; c, d]` (write `{{a, b}, {c, d}}`), and the function forms listed above.
 
 Not modelled: `noEvent`/`smooth`/`homotopy` are erased (they do not change the mathematical
 equation); `min`/`max`/`if` are exact (non-smooth) real functions.

@@ -47,6 +47,7 @@
 {{ g }}.{{ ident(v.name) }}
 {%- elif c.kind == "derivative" -%}dx.{{ ident(dae.variables[c.id].name) }}
 {%- elif c.kind == "time" -%}t
+{%- elif c.kind == "function_parameter" -%}{{ ident(dae.functions[c.function].parameters[c.ordinal].name) }}
 {%- elif c.kind == "binder" -%}
 {%- set name = ident(dae.domains[c.domain].domain.binders[c.ordinal].display_name) -%}
 {%- if fin_binder(c) == "yes" -%}((({{ name }} : ℕ) + 1 : ℕ)){%- else -%}{{ name }}{%- endif -%}
@@ -67,8 +68,20 @@
 {%- endif -%}
 {%- endmacro -%}
 
+{#- `v[a:s:b]` with literal bounds: `Rumoca.slice v (a-1) s k` (k elements) -#}
+{%- macro slice_expr(e, op) -%}
+{%- if op.subscripts | length != 1 or dae.expressions[op.base].value_type.dimensions | length != 1 -%}{{ fail_at("unsupported-feature:lean-dae-subscript:slice-rank", e.provenance) }}{%- endif -%}
+{%- set r = dae.expressions[op.subscripts[0].expression].operation -%}
+{%- if r.kind != "range" or r.start.value is not defined or r.stop.value is not defined -%}{{ fail_at("unsupported-feature:lean-dae-subscript:dynamic-slice", e.provenance) }}{%- endif -%}
+{%- set step = 1 if r.explicit_step is none else r.explicit_step.value -%}
+{%- set k = e.value_type.dimensions[0] -%}
+{%- if step is not number or step < 1 or r.start.value < 1 or k < 1 -%}{{ fail_at("unsupported-feature:lean-dae-subscript:slice-range", e.provenance) }}{%- endif -%}
+Rumoca.slice {{ expr(op.base, 1024) }} {{ r.start.value - 1 }} {{ step }} {{ k }}
+{%- endmacro -%}
+
 {%- macro index_expr(e, op) -%}
 {%- set ns = namespace(direct=true) -%}
+{%- if op.subscripts | selectattr("kind", "equalto", "slice") | list | length > 0 -%}{{ slice_expr(e, op) }}{%- else -%}
 {%- for s in op.subscripts -%}
 {%- if s.kind != "index" -%}{{ fail_at("unsupported-feature:lean-dae-subscript:" ~ s.kind, e.provenance) }}{%- endif -%}
 {%- if direct_subscript(op.base, loop.index0, s.expression) == "" -%}{%- set ns.direct = false -%}{%- endif -%}
@@ -77,7 +90,10 @@
 {{ expr(op.base, 1024) }}{% for s in op.subscripts %} {{ direct_subscript(op.base, loop.index0, s.expression) }}{% endfor %}
 {%- elif dae.expressions[op.base].value_type.dimensions | length == 1 and op.subscripts | length == 1 -%}
 Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) }}
+{%- elif dae.expressions[op.base].value_type.dimensions | length == 2 and op.subscripts | length == 2 -%}
+Rumoca.at2 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) }} {{ expr(op.subscripts[1].expression, 1024) }}
 {%- else -%}{{ fail_at("unsupported-feature:lean-dae-dynamic-subscript", e.provenance) }}
+{%- endif -%}
 {%- endif -%}
 {%- endmacro -%}
 
@@ -109,7 +125,7 @@ Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
     {%- set sym = mul_symbol(l, r) -%}{%- if sym == "*" -%}70{%- elif sym == "⬝ᵥ" -%}72{%- else -%}73{%- endif -%}
   {%- elif o == "elementwise_multiply" -%}{%- if l == 1 -%}70{%- else -%}100{%- endif -%}
   {%- elif o in ["divide", "elementwise_divide"] -%}{%- if l != 0 and r == 0 -%}73{%- else -%}70{%- endif -%}
-  {%- elif o in ["power", "elementwise_power"] -%}75
+  {%- elif o in ["power", "elementwise_power"] -%}{%- if l != 0 and o == "elementwise_power" -%}1024{%- else -%}75{%- endif -%}
   {%- elif o in ["equal", "not_equal", "less", "less_equal", "greater", "greater_equal"] -%}50
   {%- elif o == "and" -%}35
   {%- elif o == "or" -%}30
@@ -118,14 +134,23 @@ Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
 {%- elif op.kind == "conditional" -%}0
 {%- elif op.kind == "array" -%}{%- if e.value_type.dimensions | length == 2 -%}1023{%- else -%}1024{%- endif -%}
 {%- elif op.kind == "index" -%}1023
+{%- elif op.kind in ["call", "array_update"] -%}1023
+{%- elif op.kind in ["function_value", "comprehension"] -%}1024
 {%- elif op.kind == "builtin" -%}
   {%- if op.builtin in ["no_event", "homotopy"] -%}{{ prec(op.arguments[0]) }}
   {%- elif op.builtin == "smooth" -%}{{ prec(op.arguments[1]) }}
-  {%- elif op.builtin in ["abs", "transpose", "zeros", "identity"] -%}1024
+  {%- elif op.builtin in ["abs", "transpose", "zeros", "identity", "fill"] -%}1024
   {%- elif op.builtin == "sum" -%}0
   {%- else -%}1023
   {%- endif -%}
 {%- else -%}0
+{%- endif -%}
+{%- endmacro -%}
+
+{#- scalar exponent: a natural-number literal stays a `Monoid.npow` exponent -#}
+{%- macro power_exponent(id) -%}
+{%- if is_int_literal(id) == "yes" and dae.expressions[id].operation.value.integer >= 0 -%}{{ dae.expressions[id].operation.value.integer }}
+{%- else -%}({{ expr(id, 0) }} : ℝ)
 {%- endif -%}
 {%- endmacro -%}
 
@@ -140,8 +165,8 @@ Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
 {%- set sym = mul_symbol(l, r) -%}
 {%- if sym == "?" -%}{{ fail_at("unsupported-feature:lean-dae-multiply-shape", e.provenance) }}
 {%- elif sym == "*" -%}{{ expr(op.lhs, 70) }} * {{ expr(op.rhs, 71) }}
-{%- elif sym == "•" and l == 0 -%}{{ expr(op.lhs, 74) }} • {{ expr(op.rhs, 73) }}
-{%- elif sym == "•" -%}{{ expr(op.rhs, 74) }} • {{ expr(op.lhs, 73) }}
+{%- elif sym == "•" and l == 0 -%}({{ expr(op.lhs, 0) }} : ℝ) • {{ expr(op.rhs, 73) }}
+{%- elif sym == "•" -%}({{ expr(op.rhs, 0) }} : ℝ) • {{ expr(op.lhs, 73) }}
 {%- else -%}{{ expr(op.lhs, 74) }} {{ sym }} {{ expr(op.rhs, 74) }}
 {%- endif -%}
 {%- elif o == "elementwise_multiply" -%}
@@ -151,12 +176,16 @@ Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
 {%- elif o in ["divide", "elementwise_divide"] -%}
 {%- if r != 0 and o == "divide" -%}{{ fail_at("unsupported-feature:lean-dae-divide-by-array", e.provenance) }}
 {%- elif l == 0 and r == 0 -%}{{ expr(op.lhs, 70) }} / {{ expr(op.rhs, 71) }}
-{%- elif r == 0 -%}{{ expr(op.rhs, 1024) }}⁻¹ • {{ expr(op.lhs, 73) }}
+{%- elif r == 0 -%}({{ expr(op.rhs, 0) }} : ℝ)⁻¹ • {{ expr(op.lhs, 73) }}
 {%- elif l == 1 and r == 1 -%}{{ expr(op.lhs, 70) }} / {{ expr(op.rhs, 71) }}
 {%- else -%}{{ fail_at("unsupported-feature:lean-dae-elementwise-divide-shape", e.provenance) }}
 {%- endif -%}
 {%- elif o in ["power", "elementwise_power"] -%}
-{%- if l != 0 or r != 0 -%}{{ fail_at("unsupported-feature:lean-dae-array-power", e.provenance) }}
+{%- if r != 0 -%}{{ fail_at("unsupported-feature:lean-dae-array-power", e.provenance) }}
+{%- elif l == 2 and o == "power" and is_int_literal(op.rhs) == "yes" and dae.expressions[op.rhs].operation.value.integer >= 0 -%}{{ expr(op.lhs, 76) }} ^ {{ dae.expressions[op.rhs].operation.value.integer }}
+{%- elif l == 1 and o == "elementwise_power" -%}(fun ι => {{ expr(op.lhs, 1024) }} ι ^ {{ power_exponent(op.rhs) }})
+{%- elif l == 2 and o == "elementwise_power" -%}(Matrix.of fun ι κ => {{ expr(op.lhs, 1024) }} ι κ ^ {{ power_exponent(op.rhs) }})
+{%- elif l != 0 -%}{{ fail_at("unsupported-feature:lean-dae-array-power", e.provenance) }}
 {%- elif is_int_literal(op.rhs) == "yes" and dae.expressions[op.rhs].operation.value.integer >= 0 -%}{{ expr(op.lhs, 76) }} ^ {{ dae.expressions[op.rhs].operation.value.integer }}
 {%- else -%}{{ expr(op.lhs, 76) }} ^ ({{ expr(op.rhs, 0) }} : ℝ)
 {%- endif -%}
@@ -178,7 +207,9 @@ Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
 {%- elif b == "transpose" -%}{{ expr(a[0], 1025) }}ᵀ
 {%- elif b == "cross" -%}crossProduct {{ expr(a[0], 1024) }} {{ expr(a[1], 1024) }}
 {%- elif b == "skew" -%}Rumoca.skew {{ expr(a[0], 1024) }}
-{%- elif b == "sum" and dims_of(a[0]) | int == 1 -%}∑ k, {{ expr(a[0], 1024) }} k
+{%- elif b == "sum" and dims_of(a[0]) | int == 1 -%}∑ ι, {{ expr(a[0], 1024) }} ι
+{%- elif b == "fill" and dims_of(a[0]) | int == 0 and e.value_type.dimensions | length == 1 -%}(fun _ : Fin {{ e.value_type.dimensions[0] }} => {{ expr(a[0], 0) }})
+{%- elif b == "fill" and dims_of(a[0]) | int == 0 and e.value_type.dimensions | length == 2 -%}(Matrix.of fun (_ : Fin {{ e.value_type.dimensions[0] }}) (_ : Fin {{ e.value_type.dimensions[1] }}) => {{ expr(a[0], 0) }})
 {%- elif b == "zeros" -%}(0 : {{ lean_type(e.value_type_id, e.provenance) }})
 {%- elif b == "identity" -%}(1 : {{ lean_type(e.value_type_id, e.provenance) }})
 {%- elif not scalar_args.ok -%}{{ fail_at("unsupported-feature:lean-dae-array-builtin:" ~ b, e.provenance) }}
@@ -223,6 +254,10 @@ Rumoca.at1 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
   {%- endif -%}
 {%- elif op.kind == "index" -%}{{ index_expr(e, op) }}
 {%- elif op.kind == "builtin" -%}{{ builtin(e, op, ctx) }}
+{%- elif op.kind == "call" -%}{{ call_expr(e, op) }}
+{%- elif op.kind == "function_value" -%}{{ def_name(op.function, op.definition) }}
+{%- elif op.kind == "comprehension" -%}{{ comprehension(e, op) }}
+{%- elif op.kind == "array_update" -%}{{ array_update(e, op) }}
 {%- else -%}{{ fail_at("unsupported-feature:lean-dae-expression:" ~ op.kind, e.provenance) }}
 {%- endif -%}
 {%- endmacro -%}
@@ -289,11 +324,160 @@ structure {{ name }} where
 {%- endfor %}
 {%- endmacro -%}
 
+{#- ------------------------------------------------------------ functions -#}
+{#- Every Modelica function is one `noncomputable def`, named by its full Modelica
+    path, in its own module `Rumoca.Fn.<path>` (rendered once per function by the
+    `each = "function"` file entry), so identical source gives identical text and a
+    lemma about a library function is proved once for every model that calls it.
+    Call sites stay calls. A body is the `let` chain of its single-assignment
+    definitions; a `for` loop is a `List.foldl` over its range. -#}
+{%- set subscript_digits = ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"] -%}
+
+{%- macro fn_name(fid) -%}
+{%- for seg in dae.functions[fid].name | split(".") | list -%}{{ ident(seg) }}{{ "." if not loop.last else "" }}{%- endfor -%}
+{%- endmacro -%}
+
+{%- macro fn_module(fid) -%}Rumoca.Fn{% for seg in dae.functions[fid].name | split(".") | list %}.{{ seg | sanitize }}{% endfor %}{%- endmacro -%}
+
+{#- definition `d` of function `fid`: its value's name, subscripted by how many
+    earlier definitions assigned the same value (`R`, `R₁`, `R₂`, …) -#}
+{%- macro def_name(fid, d) -%}
+{%- set f = dae.functions[fid] -%}
+{%- set t = f.definitions[d].target -%}
+{%- set version = f.definitions[:d] | selectattr("target", "equalto", t) | list | length -%}
+{%- set sub -%}{% if version > 0 %}{% for ch in version | string %}{{ subscript_digits[ch | int] }}{% endfor %}{% endif %}{%- endset -%}
+{{ ident(f.values[t].name ~ sub) }}
+{%- endmacro -%}
+
+{%- macro call_expr(e, op) -%}
+{%- set f = dae.functions[op.function] -%}
+{%- if f.external is not none -%}{{ fail_at("unsupported-feature:lean-dae-external-function", e.provenance) }}{%- endif -%}
+{%- if f.results | length != 1 -%}{{ fail_at("unsupported-feature:lean-dae-multiple-outputs", e.provenance) }}{%- endif -%}
+{{ fn_name(op.function) }}{% for a in op.arguments %} {{ expr(a, 1024) }}{% endfor %}
+{%- endmacro -%}
+
+{#- `{body for binders}` over whole-range binders: a vector or a matrix -#}
+{%- macro comprehension(e, op) -%}
+{%- set binders = dae.domains[op.domain].domain.binders -%}
+{%- set dims = e.value_type.dimensions -%}
+{%- if binders | length != dims | length or dims | length > 2 -%}{{ fail_at("unsupported-feature:lean-dae-comprehension-shape", e.provenance) }}{%- endif -%}
+{%- for bd in binders -%}
+{%- if bd.lower != 1 or bd.step != 1 or bd.upper != dims[loop.index0] -%}{{ fail_at("unsupported-feature:lean-dae-comprehension-range", e.provenance) }}{%- endif -%}
+{%- endfor -%}
+{%- set body = dae.expressions[op.body].operation -%}
+{%- if body.kind == "literal" and ((body.value.real is defined and body.value.real == 0) or (body.value.integer is defined and body.value.integer == 0)) -%}(0 : {{ lean_type(e.value_type_id, e.provenance) }})
+{%- elif dims | length == 1 -%}(fun {{ ident(binders[0].display_name) }} : Fin {{ dims[0] }} => {{ expr(op.body, 0) }})
+{%- else -%}(Matrix.of fun ({{ ident(binders[0].display_name) }} : Fin {{ dims[0] }}) ({{ ident(binders[1].display_name) }} : Fin {{ dims[1] }}) => {{ expr(op.body, 0) }})
+{%- endif -%}
+{%- endmacro -%}
+
+{#- `base` with one element replaced; subscripts are Modelica (1-based) naturals -#}
+{%- macro array_update(e, op) -%}
+{%- for sub in op.subscripts -%}
+{%- if sub.kind != "index" -%}{{ fail_at("unsupported-feature:lean-dae-update-subscript:" ~ sub.kind, e.provenance) }}{%- endif -%}
+{%- endfor -%}
+{%- set rank = dae.expressions[op.base].value_type.dimensions | length -%}
+{%- if rank != op.subscripts | length or rank > 2 -%}{{ fail_at("unsupported-feature:lean-dae-update-shape", e.provenance) }}{%- endif -%}
+Rumoca.upd{{ rank }} {{ expr(op.base, 1024) }}{% for sub in op.subscripts %} {{ expr(sub.expression, 1024) }}{% endfor %} {{ expr(op.value, 1024) }}
+{%- endmacro -%}
+
+{#- function ids called anywhere under expression `id`, as `id,` items -#}
+{%- macro calls_in(id) -%}
+{%- set op = dae.expressions[id].operation -%}
+{%- if op.kind == "call" -%}{{ op.function }},{% for a in op.arguments %}{{ calls_in(a) }}{% endfor %}
+{%- elif op.kind == "binary" -%}{{ calls_in(op.lhs) }}{{ calls_in(op.rhs) }}
+{%- elif op.kind == "unary" -%}{{ calls_in(op.operand) }}
+{%- elif op.kind == "builtin" -%}{% for a in op.arguments %}{{ calls_in(a) }}{% endfor %}
+{%- elif op.kind == "array" -%}{% for a in op.elements %}{{ calls_in(a) }}{% endfor %}
+{%- elif op.kind == "conditional" -%}{% for a in op.operands %}{{ calls_in(a) }}{% endfor %}
+{%- elif op.kind == "index" -%}{{ calls_in(op.base) }}{% for sub in op.subscripts %}{% if sub.expression is defined %}{{ calls_in(sub.expression) }}{% endif %}{% endfor %}
+{%- elif op.kind == "comprehension" -%}{{ calls_in(op.body) }}
+{%- elif op.kind == "array_update" -%}{{ calls_in(op.base) }}{{ calls_in(op.value) }}{% for sub in op.subscripts %}{{ calls_in(sub.expression) }}{% endfor %}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro fn_callees(f) -%}
+{%- for d in f.definitions %}{{ calls_in(d.rhs) }}{% endfor -%}
+{%- endmacro -%}
+
+{%- macro value_type(f, d) -%}{{ lean_type(f.values[f.definitions[d].target].value_type, f.definitions[d].provenance) }}{%- endmacro -%}
+
+{%- macro fn_let(f, d, pad) -%}
+{{ pad }}let {{ def_name(f.id, d) }} : {{ value_type(f, d) }} := {{ expr(f.definitions[d].rhs, 0) }}
+{% endmacro -%}
+
+{#- one `for` loop: carried value `p` (fold parameter) starts at the value before
+    the loop and is replaced, per iteration, by its last definition in the body -#}
+{%- macro fn_fold(f, st, pad) -%}
+{%- set fold = f.folds[st.fold] -%}
+{%- if fold.targets | length != 1 -%}{{ fail_at("unsupported-feature:lean-dae-loop-carried-values", fold.provenance) }}{%- endif -%}
+{%- set p = def_name(f.id, fold.parameter_definitions[0]) -%}
+{%- set ty = value_type(f, fold.parameter_definitions[0]) -%}
+{%- set binders = dae.domains[fold.domain].domain.binders -%}
+{{ pad }}let {{ def_name(f.id, fold.output_definitions[0]) }} : {{ ty }} :=
+{% for bd in binders -%}
+{%- if bd.lower == 1 and bd.step == 1 and bd.upper > 0 -%}
+{%- set range = "(List.finRange " ~ bd.upper ~ ")" -%}{%- set bty = "Fin " ~ bd.upper -%}
+{%- elif bd.lower >= 0 and bd.step > 0 -%}
+{%- set range = "(List.range' " ~ bd.lower ~ " " ~ ([0, (bd.upper - bd.lower) // bd.step + 1] | max) ~ " " ~ bd.step ~ ")" -%}{%- set bty = "ℕ" -%}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-loop-range", fold.provenance) }}
+{%- endif -%}
+{{ pad }}  {{ "  " * loop.index0 }}{{ range }}.foldl (fun ({{ p }} : {{ ty }}) ({{ ident(bd.display_name) }} : {{ bty }}) =>
+{% endfor -%}
+{{ fn_statements(f, st.statements, pad ~ "    " ~ ("  " * (binders | length))) -}}
+{{ pad }}    {{ "  " * (binders | length) }}{{ def_name(f.id, fold.update_definitions[0]) }}
+{%- for bd in binders | reverse %}) {{ p if not loop.last else def_name(f.id, fold.initial_definitions[0]) }}{% endfor %}
+{% endmacro -%}
+
+{%- macro fn_statements(f, statements, pad) -%}
+{%- for st in statements -%}
+{%- if st.kind == "assignment" -%}{{ fn_let(f, st.definition, pad) }}
+{%- elif st.kind == "assignment_group" -%}{{ fn_statements(f, st.statements, pad) }}
+{%- elif st.kind == "for" -%}{{ fn_fold(f, st, pad) }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-function-statement:" ~ st.kind, f.declaration) }}
+{%- endif -%}
+{%- endfor -%}
+{%- endmacro -%}
+
+{%- macro function_file(f) -%}
+{%- if f.external is not none -%}{{ fail_at("unsupported-feature:lean-dae-external-function", f.declaration) }}{%- endif -%}
+{%- if f.results | length != 1 -%}{{ fail_at("unsupported-feature:lean-dae-multiple-outputs", f.declaration) }}{%- endif -%}
+/-
+Generated by Rumoca - Lean 4 / Mathlib definition of the Modelica function
+`{{ f.name }}`, shared by every specification that calls it.
+-/
+import Rumoca.Prelude
+{%- for callee in fn_callees(f) | split(",") | reject("equalto", "") | map("int") | unique | sort %}
+import {{ fn_module(callee) }}
+{%- endfor %}
+
+set_option linter.unusedVariables false
+
+open Matrix
+
+/-- Modelica function `{{ f.name }}`. -/
+noncomputable def {{ fn_name(f.id) }}{% for prm in f.parameters %} ({{ ident(prm.name) }} : {{ lean_type(prm.value_type, prm.declaration) }}){% endfor %} :
+    {{ value_type(f, f.results[0]) }} :=
+{{ fn_statements(f, f.statements, "  ") -}}
+{{ "  " }}{{ def_name(f.id, f.results[0]) }}
+{% endmacro -%}
+
+{%- if function is defined -%}{{ function_file(function) }}{%- else -%}
 {%- set n = model_name | sanitize -%}
 {%- for v in dae.variables -%}
 {%- if group_of(v.role) == "?" -%}{{ fail_at("unsupported-feature:lean-dae-role:" ~ v.role, v.declaration) }}{%- endif -%}
 {%- endfor -%}
-{%- if dae.functions | length > 0 -%}{{ fail("unsupported-feature:lean-dae-functions") }}{%- endif -%}
+{#- Switching: if-expressions are supported (they render inline as conditional expressions;
+    their relations and zero-crossing roots only steer a simulator's event detection). Every other
+    event construct changes the semantics and is rejected, never dropped. -#}
+{%- set sy = dae.systems -%}
+{%- if sy.events.actions | length > 0 or sy.events.time_events | length > 0
+      or sy.discrete_real.residuals | length > 0 or sy.discrete_values.owners | length > 0
+      or sy.initialization.discrete_values | length > 0
+      or sy.temporal.previous | length > 0 or sy.temporal.terminals | length > 0
+      or sy.temporal.delays | length > 0 or sy.clocks.clocks | length > 0 -%}
+{{ fail("unsupported-feature:lean-dae-events: when/reinit/pre/sample, time events, discrete variables, delays and clocks are not supported; only if-expressions (continuous-time switching) are") }}
+{%- endif -%}
 {%- if dae.systems.initialization.owners | length > 0 -%}{{ fail("unsupported-feature:lean-dae-initial-equations") }}{%- endif -%}
 /-
 Generated by Rumoca - Lean 4 / Mathlib specification of `{{ model_name }}`
@@ -311,6 +495,9 @@ from the checked DAE IR.
 Arrays are `Fin n → ℝ` / `Matrix (Fin m) (Fin n) ℝ`; Modelica `v[k]` is `v (k-1)`.
 -/
 import Rumoca.Prelude
+{%- for f in dae.functions %}
+import {{ fn_module(f.id) }}
+{%- endfor %}
 
 set_option linter.unusedVariables false
 
@@ -440,3 +627,4 @@ theorem IsSolution.isSolutionOn {p : Params} {u : ℝ → Inputs} {x : ℝ → S
       (hdx t){{ tail(states | length) }}⟩⟩
 
 end {{ n }}
+{% endif %}

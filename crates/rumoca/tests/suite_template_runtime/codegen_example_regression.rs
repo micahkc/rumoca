@@ -365,6 +365,148 @@ fn lean_dae_example_target_renders_the_dynacert_interface() {
     }
 }
 
+/// A bare decimal on the scalar side of `•` elaborates as `Float` in Lean, so
+/// the scalar must carry an `ℝ` ascription.
+#[test]
+fn lean_dae_scalar_smul_operand_is_ascribed_real() {
+    let source = r#"
+model SmulLit
+  parameter Real k = 2;
+  Real x[3](each start = 1);
+  Real eR[3];
+equation
+  eR = 0.5*{x[1], x[2], x[3]};
+  der(x) = -eR + x/2.0 - x/k + (-0.25)*x;
+end SmulLit;
+"#;
+    let result = Compiler::new()
+        .model("SmulLit")
+        .compile_str(source, "SmulLit.mo")
+        .unwrap_or_else(|err| panic!("compile SmulLit: {err}"));
+    let files = render_example_target(&result.dae, "lean_dae", "SmulLit");
+    let model = rendered_file(&files, "SmulLit.lean");
+    for expected in [
+        "y.eR = (0.5 : ℝ) • ![x.x 0, x.x 1, x.x 2]",
+        "(2.0 : ℝ)⁻¹ • x.x",
+        "(p.k : ℝ)⁻¹ • x.x",
+        "(-0.25 : ℝ) • x.x",
+    ] {
+        assert!(
+            model.contains(expected),
+            "missing {expected:?} in:\n{model}"
+        );
+    }
+}
+
+/// Functions, slices, `fill` and `.^` for the symbolic DAE targets: one shared
+/// Lean module per function (named by its Modelica path, call sites kept as
+/// calls), and Python functions behind a swappable `call` in the SymPy view.
+const SYMBOLIC_FEATURES_SOURCE: &str = r#"
+package Lib
+  function scale
+    input Real v[3];
+    input Real k;
+    output Real w[3];
+  algorithm
+    w := k*v;
+  end scale;
+  function blockdiag
+    input Real a[3];
+    output Real J[6,6];
+  protected
+    Real eps = 1e-8;
+    Real n;
+  algorithm
+    J := zeros(6, 6);
+    n := sqrt(a*a);
+    for i in 1:3 loop
+      J[i, i] := if n < eps then 1 else a[i]/n;
+      J[i + 3, i + 3] := scale(a, 2)[i];
+    end for;
+  end blockdiag;
+end Lib;
+model SymFeatures
+  input Real d;
+  Real x[6](each start = 0, each fixed = true);
+  Real J[6,6];
+  Real y[2];
+  Real e;
+equation
+  J = Lib.blockdiag(x[4:6]);
+  der(x) = -x + fill(d, 6);
+  y = x[2:3];
+  e = sum(x.^2);
+end SymFeatures;
+"#;
+
+#[test]
+fn lean_dae_example_target_emits_shared_function_modules() {
+    let result = Compiler::new()
+        .model("SymFeatures")
+        .compile_str(SYMBOLIC_FEATURES_SOURCE, "SymFeatures.mo")
+        .unwrap_or_else(|err| panic!("compile SymFeatures: {err}"));
+    let files = render_example_target(&result.dae, "lean_dae", "SymFeatures");
+    let blockdiag = rendered_file(&files, "Rumoca/Fn/Lib/blockdiag.lean");
+    for expected in [
+        "import Rumoca.Fn.Lib.scale",
+        "noncomputable def Lib.blockdiag (a : Fin 3 → ℝ) :\n    Matrix (Fin 6) (Fin 6) ℝ :=",
+        "  let eps : ℝ := 0.00000001",
+        "(List.finRange 3).foldl (fun (J₁ : Matrix (Fin 6) (Fin 6) ℝ) (i : Fin 3) =>",
+        "Rumoca.upd2 J₁ (((i : ℕ) + 1 : ℕ)) (((i : ℕ) + 1 : ℕ)) (if n < eps then 1 else a i / n)",
+        "((Lib.scale a 2) i)",
+    ] {
+        assert!(
+            blockdiag.contains(expected),
+            "missing {expected:?} in:\n{blockdiag}"
+        );
+    }
+    let scale = rendered_file(&files, "Rumoca/Fn/Lib/scale.lean");
+    assert!(scale.contains("noncomputable def Lib.scale (v : Fin 3 → ℝ) (k : ℝ) :"));
+    let model = rendered_file(&files, "SymFeatures.lean");
+    for expected in [
+        "import Rumoca.Fn.Lib.blockdiag",
+        "y.J = Lib.blockdiag (Rumoca.slice x.x 3 1 3)",
+        "dx.x = -x.x + (fun _ : Fin 6 => u.d)",
+        "y.y = Rumoca.slice x.x 1 1 2",
+        "y.e = (∑ ι, (fun ι => x.x ι ^ 2) ι)",
+    ] {
+        assert!(
+            model.contains(expected),
+            "missing {expected:?} in:\n{model}"
+        );
+    }
+    assert!(
+        !files
+            .iter()
+            .any(|(_, text)| text.contains("{{") || text.contains("{%"))
+    );
+}
+
+#[test]
+fn sympy_dae_example_target_emits_functions_behind_call() {
+    let result = Compiler::new()
+        .model("SymFeatures")
+        .compile_str(SYMBOLIC_FEATURES_SOURCE, "SymFeatures.mo")
+        .unwrap_or_else(|err| panic!("compile SymFeatures: {err}"));
+    let files = render_example_target(&result.dae, "sympy_dae", "SymFeatures");
+    let module = rendered_file(&files, "SymFeatures.py");
+    for expected in [
+        "    \"Lib.blockdiag\": _fn",
+        "    for b_i in range(1, 4, 1):",
+        "call(\"Lib.scale\", p_a, Integer(2))",
+        "call(\"Lib.blockdiag\", _slice(X[\"x\"], 3, 1, 3))",
+        "_fill(U[\"d\"], (6, ))",
+        "_epow(X[\"x\"], Integer(2))",
+        "def equations(call=_call):",
+        "EQUATIONS = equations()",
+    ] {
+        assert!(
+            module.contains(expected),
+            "missing {expected:?} in:\n{module}"
+        );
+    }
+}
+
 #[test]
 fn sympy_dae_example_target_mirrors_lean_dae_equations() {
     let result = compile_example_model("lean_dae/examples/MSDError.mo", "MSDError");
