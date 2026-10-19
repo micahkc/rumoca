@@ -941,6 +941,7 @@ pub fn process_extends_with_cache(
         // Then recursively process the base class's extends (with cache)
         let base_inherited = process_extends_with_cache(tree, base_class, cache)?;
         merge_inherited(&mut inherited, base_inherited, extend, &tree.source_map)?;
+        apply_transitive_redeclarations(tree, &mut inherited, base_class, extend)?;
 
         // MLS §7.2: Apply extends modifications after recursive merge so
         // transitively inherited targets are available.
@@ -1490,16 +1491,7 @@ fn merge_class_content(
     // This updates the component's type so that instantiation uses the new type's fields
     for (comp_name, new_type_name) in &redeclarations.types {
         if let Some(comp) = target.components.get_mut(comp_name) {
-            comp.type_name = rumoca_ir_ast::Name::from_string(new_type_name);
-            comp.type_def_id = tree.name_map.get(new_type_name).copied().or_else(|| {
-                // Try with shorter name (last segment) for unqualified lookups
-                let short_name = path_utils::class_name_leaf(new_type_name);
-                tree.name_map.get(short_name).copied()
-            });
-
-            // MLS §7.3.2: Activate constraining-clause defaults for redeclared
-            // replaceable components.
-            activate_constrainedby_defaults_for_redeclare(comp);
+            apply_redeclared_type(tree, comp, new_type_name);
         }
     }
 
@@ -1618,32 +1610,59 @@ fn validate_break_names(
     Ok(())
 }
 
-pub(super) fn activate_constrainedby_defaults_for_redeclare(comp: &mut ast::Component) {
-    let mut inserts: Vec<(String, ast::Expression)> = Vec::new();
-    let mut prefixed_keys: Vec<String> = Vec::new();
+/// MLS §7.3.2: the class modification of a constraining clause is applied in
+/// the declaration itself, with lower precedence than the declaration's own
+/// modifiers. The constraining-clause record is kept so a later redeclaration
+/// can still apply it (see [`redeclare_constrainedby_modifiers`]).
+pub(super) fn activate_constrainedby_modifiers(comp: &mut ast::Component) {
+    let inserts: Vec<(String, String, ast::Expression)> = comp
+        .modifications
+        .iter()
+        .filter_map(|(key, value)| {
+            let target_name = key.strip_prefix(rumoca_core::CONSTRAINEDBY_MOD_PREFIX)?;
+            (!comp.modifications.contains_key(target_name))
+                .then(|| (key.clone(), target_name.to_string(), value.clone()))
+        })
+        .collect();
 
-    for (key, value) in &comp.modifications {
-        let Some(target_name) = key.strip_prefix(rumoca_core::CONSTRAINEDBY_MOD_PREFIX) else {
-            continue;
-        };
-        prefixed_keys.push(key.clone());
-        if comp.modifications.contains_key(target_name) {
-            continue;
-        }
-        inserts.push((target_name.to_string(), value.clone()));
-    }
-
-    for (target_name, value) in inserts {
+    for (prefixed_key, target_name, value) in inserts {
         comp.modifications.insert(target_name.clone(), value);
-        let prefixed_key = format!("{}{target_name}", rumoca_core::CONSTRAINEDBY_MOD_PREFIX);
         if comp.each_modifications.contains(&prefixed_key) {
             comp.each_modifications.insert(target_name.clone());
         }
         if comp.final_attributes.contains(&prefixed_key) {
-            comp.final_attributes.insert(target_name.clone());
+            comp.final_attributes.insert(target_name);
         }
     }
+}
 
+/// MLS §7.3/§7.3.2: a redeclaration replaces a declaration that has an
+/// explicit constraining clause together with its modifiers; only the
+/// constraining-clause modifiers are applied to the
+/// new declaration (the redeclaration's own modifiers are added afterwards
+/// and take precedence).
+pub(super) fn redeclare_constrainedby_modifiers(comp: &mut ast::Component) {
+    let prefix = rumoca_core::CONSTRAINEDBY_MOD_PREFIX;
+    // Without a constraining clause the declaration itself is the constraining
+    // type, modifiers included (MLS §7.3.2), so they carry over unchanged.
+    if comp.constrainedby.is_none() {
+        return;
+    }
+    comp.modifications.retain(|key, _| key.starts_with(prefix));
+    comp.each_modifications
+        .retain(|key| key.starts_with(prefix));
+    comp.final_attributes.retain(|key| key.starts_with(prefix));
+    comp.source_modifications.clear();
+    comp.source_modification_each_flags.clear();
+    comp.source_modification_final_flags.clear();
+    comp.source_modification_redeclare_flags.clear();
+    activate_constrainedby_modifiers(comp);
+    let prefixed_keys: Vec<String> = comp
+        .modifications
+        .keys()
+        .filter(|key| key.starts_with(prefix))
+        .cloned()
+        .collect();
     for key in prefixed_keys {
         comp.modifications.shift_remove(&key);
         comp.each_modifications.shift_remove(&key);
@@ -1679,6 +1698,23 @@ fn merge_nested_extends_modifications(target: &mut InheritedContent, extend: &as
             || enclosing_component_of_nested_redeclare(modification).is_some()
         {
             comp.has_unapplied_redeclare = true;
+            // MLS §7.3: `extends Outer(cl(redeclare C ctrl))` redeclares
+            // `cl.ctrl`. The redeclaration becomes a source modifier of the
+            // inherited `cl`, so instantiating `cl` applies it exactly like
+            // `Loop cl(redeclare C ctrl)` (and forwards deeper nestings).
+            let component_part =
+                extend_modification_component_part(&modification.expr, &target_name);
+            let forwarded = crate::component_redeclarations::nested_redeclare_modifiers(
+                &modification.expr,
+                component_part,
+            );
+            crate::component_redeclarations::append_source_modifiers(comp, &forwarded);
+        }
+        // MLS §7.2: `extends Outer2(o.cl(x = 1))` modifies `o` with
+        // `cl(x = 1)`, not with `x = 1`.
+        if let Some(rest) = dotted_extend_modification_remainder(&modification.expr, &target_name) {
+            insert_nested_modification(comp, &rest);
+            return;
         }
         for nested_mod in modifications {
             insert_nested_modification(comp, nested_mod);
@@ -1765,6 +1801,13 @@ pub fn get_effective_components_with_cache(
     // The class's own components override inherited ones
     for (name, comp) in &class.components {
         inherited.components.insert(name.clone(), comp.clone());
+    }
+
+    // MLS §7.3.2: constraining-clause modifiers apply to the declaration even
+    // when it is never redeclared (`replaceable P p constrainedby P(k = 5)`).
+    // Modifiers the declaration or an enclosing extends wrote take precedence.
+    for comp in inherited.components.values_mut() {
+        activate_constrainedby_modifiers(comp);
     }
 
     // MLS §7.1/§7.3: local class names (including inherited replaceable classes)

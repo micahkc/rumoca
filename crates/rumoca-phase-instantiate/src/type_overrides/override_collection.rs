@@ -8,6 +8,7 @@
 use super::class_hierarchy::{extends_base_classes, find_nested_class_in_hierarchy};
 use super::override_map::TypeOverrideMap;
 use super::redeclare_values::resolve_redeclare_value_def_id;
+use crate::component_redeclarations::class_modification_arguments;
 use crate::traversal_adapter::{
     redeclare_target_value, walk_class_extends_modifications, walk_nested_classes,
 };
@@ -173,10 +174,15 @@ fn collect_extends_redeclare_overrides(
         if let Some(def_id) = resolve_redeclare_value_def_id(tree, value_expr, mod_env) {
             let alias_def_id = find_nested_class_in_hierarchy(tree, class, target_name)
                 .and_then(|nested| nested.def_id);
-            overrides.insert_alias(
+            // MLS §7.3: `redeclare model M = T(args)` selects `T(args)`.
+            let modifiers = class_modification_arguments(&ext_mod.expr)
+                .map(|(_, arguments, _)| arguments)
+                .unwrap_or_default();
+            overrides.insert_alias_with_modifiers(
                 ast::QualifiedName::from_ident(target_name),
                 alias_def_id,
                 def_id,
+                modifiers,
             );
         }
     });

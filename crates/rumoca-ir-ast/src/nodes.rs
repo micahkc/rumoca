@@ -505,6 +505,10 @@ pub struct ClassDef {
     /// Constraining type for replaceable classes (MLS §7.3.2)
     /// If set, redeclarations must be subtypes of this type
     pub constrainedby: Option<Name>,
+    /// Class modification of the constraining clause
+    /// (`replaceable model M = P constrainedby P(k = 1)`, MLS §7.3.2).
+    #[serde(default)]
+    pub constrainedby_modifications: Vec<ExtendModification>,
     /// Array subscripts for type alias definitions (e.g., `type Vector3 = Real[3]`)
     /// Stores the `[3]` part as subscripts for later use in type resolution
     pub array_subscripts: Vec<Subscript>,
@@ -553,6 +557,7 @@ impl Default for ClassDef {
             is_redeclare: false,
             redeclare_target_def_id: None,
             constrainedby: None,
+            constrainedby_modifications: Vec::new(),
             array_subscripts: Vec::new(),
             external: None,
         }

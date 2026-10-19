@@ -9,7 +9,7 @@ use super::component_redeclare_validation::{
     validate_component_source_modifier_metadata,
 };
 use super::redeclare_modifiers::{
-    class_redeclare_modifier_args, class_redeclare_target_ref,
+    class_redeclare_modifier_args, class_redeclare_modifier_prefixes, class_redeclare_target_ref,
     component_source_modifier_target_name, is_forwarding_component_redeclare,
 };
 use super::redeclare_values::{resolve_cref_def_id, resolve_redeclare_value_def_id};
@@ -112,7 +112,8 @@ pub(crate) fn extract_component_class_overrides(
                 def_id,
                 class_redeclare_target_ref(mod_expr),
             )
-            .with_modifier_args(modifier_args),
+            .with_modifier_args(modifier_args)
+            .with_modifier_prefixes(class_redeclare_modifier_prefixes(mod_expr)),
         );
     }
 

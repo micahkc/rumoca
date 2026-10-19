@@ -60,6 +60,13 @@ pub(super) fn expression_contains_redeclare(expr: &ast::Expression) -> bool {
                 || modifications.iter().any(expression_contains_redeclare)
         }
         ast::Expression::Modification { value, .. } => expression_contains_redeclare(value),
+        // `h(redeclare C a) = value`: the class-modification part still carries
+        // the redeclaration.
+        ast::Expression::Binary {
+            op: rumoca_core::OpBinary::Assign,
+            lhs,
+            ..
+        } => expression_contains_redeclare(lhs),
         _ => false,
     }
 }

@@ -124,6 +124,17 @@ impl Resolver {
             constrainedby.def_id = Some(def_id);
         }
 
+        // MLS §7.3.2: a constraining clause belongs to the element declaration,
+        // so its modifiers are looked up in the enclosing class.
+        for modification in class.constrainedby_modifications.iter_mut() {
+            Self::resolve_extend_modification(
+                self,
+                &mut modification.expr,
+                class_scope,
+                enclosing_scope,
+            );
+        }
+
         let short_class_modifier_scope =
             (class.end_name_token.is_none() && !class.encapsulated).then_some(enclosing_scope);
         for ext in class.extends.iter_mut() {

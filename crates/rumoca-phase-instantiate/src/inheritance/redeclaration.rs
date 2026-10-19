@@ -174,3 +174,126 @@ pub(super) fn extract_redeclare_type(expr: &ast::Expression) -> Option<String> {
         _ => None,
     }
 }
+
+/// Give a redeclared component its new type (MLS §7.3) and activate the
+/// constraining-clause modifiers that now apply to it (MLS §7.3.2).
+pub(super) fn apply_redeclared_type(
+    tree: &ast::ClassTree,
+    comp: &mut ast::Component,
+    new_type_name: &str,
+) {
+    comp.type_name = rumoca_ir_ast::Name::from_string(new_type_name);
+    comp.type_def_id = tree.name_map.get(new_type_name).copied().or_else(|| {
+        // Try with shorter name (last segment) for unqualified lookups
+        let short_name = path_utils::class_name_leaf(new_type_name);
+        tree.name_map.get(short_name).copied()
+    });
+    redeclare_constrainedby_modifiers(comp);
+}
+
+/// Apply the redeclarations of `extends Base(...)` that target elements `Base`
+/// itself inherits (MLS §7.3, §7.1).
+///
+/// [`merge_class_content`] handles the elements declared directly in `Base`;
+/// once `Base`'s own inherited content is merged, the remaining targets are
+/// available here. A redeclaration whose target is no element of `Base` is an
+/// error: it must never be dropped silently.
+pub(super) fn apply_transitive_redeclarations(
+    tree: &ast::ClassTree,
+    target: &mut InheritedContent,
+    base_class: &ast::ClassDef,
+    extend: &ast::Extend,
+) -> InstantiateResult<()> {
+    let extend_span = location_to_span(&extend.location, &tree.source_map, "extends clause")?;
+    for modification in &extend.modifications {
+        if !modification.redeclare {
+            if enclosing_component_of_nested_redeclare(modification).is_some()
+                && let Some(enclosing) =
+                    extract_extend_modification_target(extend, &modification.expr)
+                && !target.components.contains_key(&enclosing)
+            {
+                return Err(Box::new(InstantiateError::redeclare_error(
+                    &enclosing,
+                    format!(
+                        "modification carrying a redeclaration names no component of `{}`",
+                        base_class.name.text
+                    ),
+                    modification.expr.span(),
+                )));
+            }
+            continue;
+        }
+        let Some((target_name, _)) = redeclare_target_value(modification) else {
+            continue;
+        };
+        if base_class.components.contains_key(target_name) {
+            continue;
+        }
+        let span = redeclare_target_span(tree, target_name, modification, extend_span)?;
+        if let Some(component) = target.components.get_mut(target_name) {
+            let new_type = extract_redeclare_type_qualified(&modification.expr, tree);
+            validate_redeclaration(tree, component, target_name, new_type.as_deref(), span)?;
+            component.redeclared_by_modification = true;
+            if let Some(dims) = redeclared_dimensions(modification) {
+                apply_redeclared_dimensions(component, &dims);
+            }
+            if let Some(new_type_name) = new_type {
+                apply_redeclared_type(tree, component, &new_type_name);
+            }
+            continue;
+        }
+        // Nested classes are validated by `collect_redeclarations`.
+        if find_nested_class_in_hierarchy(tree, base_class, target_name).is_some() {
+            continue;
+        }
+        return Err(Box::new(InstantiateError::redeclare_error(
+            target_name,
+            format!(
+                "redeclared element is neither a component nor a class of `{}`",
+                base_class.name.text
+            ),
+            span,
+        )));
+    }
+    Ok(())
+}
+
+/// For a dotted extends class modification `c.rest(args)` of the inherited
+/// component `c`, the class modification `rest(args)` it applies to `c`.
+pub(super) fn dotted_extend_modification_remainder(
+    expr: &ast::Expression,
+    component: &str,
+) -> Option<ast::Expression> {
+    let ast::Expression::ClassModification { target, .. } = expr else {
+        return None;
+    };
+    let component_part = extend_modification_component_part(expr, component);
+    let rest = target.parts.get(component_part + 1..)?;
+    if rest.is_empty() {
+        return None;
+    }
+    let mut rest_expr = expr.clone();
+    if let ast::Expression::ClassModification { target, .. } = &mut rest_expr {
+        target.parts = rest.to_vec();
+    }
+    Some(rest_expr)
+}
+
+/// Index of the inherited component `component` within an extends
+/// modification's target path (normally the first part).
+pub(super) fn extend_modification_component_part(expr: &ast::Expression, component: &str) -> usize {
+    let target = match expr {
+        ast::Expression::Binary { lhs, .. } => lhs.as_ref(),
+        other => other,
+    };
+    let (ast::Expression::ClassModification { target, .. }
+    | ast::Expression::Modification { target, .. }) = target
+    else {
+        return 0;
+    };
+    target
+        .parts
+        .iter()
+        .position(|part| part.ident.text.as_ref() == component)
+        .unwrap_or(0)
+}

@@ -7,6 +7,7 @@
 
 use super::class_hierarchy::extends_base_classes;
 use super::redeclare_values::cref_to_qualified_name;
+use crate::component_redeclarations::SourceModifier;
 use crate::type_lookup::find_member_type_in_class;
 use rumoca_core::DefId;
 use rumoca_ir_ast as ast;
@@ -16,6 +17,9 @@ use rumoca_ir_ast::AstIndexMap as IndexMap;
 pub(crate) struct TypeOverrideMap {
     targets_by_alias_def_id: IndexMap<DefId, DefId>,
     targets_by_alias_path: IndexMap<ast::QualifiedName, DefId>,
+    /// Class modification of the selection, `redeclare model M = T(args)`
+    /// (MLS §7.3): `args` modify every component declared with the alias.
+    modifiers_by_alias_def_id: IndexMap<DefId, Vec<SourceModifier>>,
 }
 
 impl TypeOverrideMap {
@@ -36,8 +40,35 @@ impl TypeOverrideMap {
         if let Some(alias_def_id) = alias_def_id {
             self.targets_by_alias_def_id
                 .insert(alias_def_id, target_def_id);
+            self.modifiers_by_alias_def_id.shift_remove(&alias_def_id);
         }
         self.targets_by_alias_path.insert(alias_path, target_def_id);
+    }
+
+    /// Select `target_def_id` for the alias together with the class
+    /// modification the redeclaration wrote (MLS §7.3).
+    pub(crate) fn insert_alias_with_modifiers(
+        &mut self,
+        alias_path: ast::QualifiedName,
+        alias_def_id: Option<DefId>,
+        target_def_id: DefId,
+        modifiers: Vec<SourceModifier>,
+    ) {
+        self.insert_alias(alias_path, alias_def_id, target_def_id);
+        if let Some(alias_def_id) = alias_def_id
+            && !modifiers.is_empty()
+        {
+            self.modifiers_by_alias_def_id
+                .insert(alias_def_id, modifiers);
+        }
+    }
+
+    /// The class modification of the selection for an alias, if any.
+    pub(crate) fn modifiers_for_alias_def_id(&self, alias_def_id: DefId) -> &[SourceModifier] {
+        self.modifiers_by_alias_def_id
+            .get(&alias_def_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     pub(super) fn insert_alias_if_absent(
@@ -57,10 +88,24 @@ impl TypeOverrideMap {
     }
 
     pub(crate) fn insert_class_override(&mut self, class_override: &ast::ClassOverride) {
-        self.insert_alias(
+        let modifiers = class_override
+            .modifier_args
+            .iter()
+            .enumerate()
+            .map(|(index, expr)| SourceModifier {
+                expr: expr.clone(),
+                prefixes: class_override
+                    .modifier_prefixes
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default(),
+            })
+            .collect();
+        self.insert_alias_with_modifiers(
             ast::QualifiedName::from_ident(&class_override.alias),
             Some(class_override.alias_def_id),
             class_override.target_def_id,
+            modifiers,
         );
     }
 
@@ -68,6 +113,15 @@ impl TypeOverrideMap {
         for (alias_def_id, target_def_id) in &other.targets_by_alias_def_id {
             self.targets_by_alias_def_id
                 .insert(*alias_def_id, *target_def_id);
+            match other.modifiers_by_alias_def_id.get(alias_def_id) {
+                Some(modifiers) => {
+                    self.modifiers_by_alias_def_id
+                        .insert(*alias_def_id, modifiers.clone());
+                }
+                None => {
+                    self.modifiers_by_alias_def_id.shift_remove(alias_def_id);
+                }
+            }
         }
         for (alias_path, target_def_id) in &other.targets_by_alias_path {
             self.targets_by_alias_path

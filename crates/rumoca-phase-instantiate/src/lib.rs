@@ -50,6 +50,8 @@ mod evaluate_annotation;
 mod final_modifier_tests;
 mod inheritance;
 mod inner_outer;
+#[cfg(test)]
+mod nested_redeclare_tests;
 mod instance_sections;
 mod mod_env;
 mod nested_scope;

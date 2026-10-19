@@ -628,6 +628,8 @@ fn process_replaceable_element(
             nested_class.is_replaceable = true;
             nested_class.is_redeclare = is_redeclare;
             nested_class.constrainedby = constrainedby;
+            nested_class.constrainedby_modifications =
+                constraining_clause_class_modifications(constrainedby_mods);
             let name = nested_class.name.text.to_string();
             def.classes.insert(name, nested_class);
         }
@@ -664,6 +666,31 @@ fn process_replaceable_element(
         }
     }
     Ok(())
+}
+
+/// Class modification of a replaceable class's constraining clause
+/// (MLS §7.3.2), kept with its argument prefixes.
+fn constraining_clause_class_modifications(
+    constrainedby_mods: Option<&modelica_grammar_trait::ConstrainingClauseOpt>,
+) -> Vec<rumoca_ir_ast::ExtendModification> {
+    let Some(arg_list) = constrainedby_mods
+        .and_then(|mods| mods.class_modification.class_modification_opt.as_ref())
+        .map(|opt| &opt.argument_list)
+    else {
+        return Vec::new();
+    };
+    let flag = |flags: &[bool], idx: usize| flags.get(idx).copied().unwrap_or(false);
+    arg_list
+        .args
+        .iter()
+        .enumerate()
+        .map(|(idx, expr)| rumoca_ir_ast::ExtendModification {
+            expr: expr.clone(),
+            each: flag(&arg_list.each_flags, idx),
+            final_: flag(&arg_list.final_flags, idx),
+            redeclare: flag(&arg_list.redeclare_flags, idx),
+        })
+        .collect()
 }
 
 /// Merge constraining-clause class modifications into a replaceable component.

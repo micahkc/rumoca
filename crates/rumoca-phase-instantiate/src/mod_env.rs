@@ -145,7 +145,8 @@ fn insert_modifier_value_with_structural_overrides(
     tree: &ast::ClassTree,
     insert_ctx: &ScopedInsertContext<'_>,
 ) -> InstantiateResult<()> {
-    let qn = ast::QualifiedName::from_ident(target_name);
+    // MLS §7.2: a dotted modifier name (`o.cl.x = 3`) is a path of elements.
+    let qn = ast::QualifiedName::from_dotted(target_name);
     let (binding_source, binding_source_scope) =
         inherited_modifier_source_metadata(target_name, value_expr, ctx.mod_env()).map_or(
             (Some(value_expr.clone()), insert_ctx.source_scope.clone()),
@@ -207,7 +208,7 @@ fn inherited_modifier_source_metadata(
     expr: &ast::Expression,
     mod_env: &ast::ModificationEnvironment,
 ) -> Option<(Option<ast::Expression>, Option<ast::QualifiedName>)> {
-    let target_qn = ast::QualifiedName::from_ident(target_name);
+    let target_qn = ast::QualifiedName::from_dotted(target_name);
     if let Some(existing) = mod_env.get(&target_qn)
         && existing.value == *expr
     {
@@ -356,7 +357,8 @@ fn apply_nested_class_modifier(
     each_flags: &[bool],
     final_flags: &[bool],
 ) -> InstantiateResult<()> {
-    let prefix = ast::QualifiedName::from_ident(target_name);
+    // MLS §7.2: `o.cl(x = 1)` modifies the element path `o.cl`.
+    let prefix = ast::QualifiedName::from_dotted(target_name);
     let nested_ctx = NestedModificationContext {
         effective_components: eval_ctx.effective_components,
         tree: eval_ctx.tree,
@@ -851,7 +853,32 @@ fn process_nested_modifications_recursive(
                 let attr_name = attr_target.to_string();
                 let preserve_source = preserves_source_scoped_attribute(attr_name.as_str());
                 let mut qn = prefix.clone();
-                qn.push(attr_name, Vec::new());
+                for part in &attr_target.parts {
+                    qn.push(part.to_string(), Vec::new());
+                }
+                // MLS §7.3: a nested component redeclaration
+                // `redeclare T x(args)` carries its own class modification;
+                // `args` modify the redeclared `x` exactly as `x(args)` would.
+                if let ast::Expression::ClassModification {
+                    modifications: redeclared_mods,
+                    each_flags: redeclared_each_flags,
+                    final_flags: redeclared_final_flags,
+                    ..
+                } = value.as_ref()
+                    && !redeclared_mods.is_empty()
+                {
+                    process_nested_modifications_recursive(
+                        ctx,
+                        &qn,
+                        redeclared_mods,
+                        nested_ctx,
+                        NestedModificationFlags {
+                            prefixes: nested_prefixes,
+                            each_flags: redeclared_each_flags,
+                            final_flags: redeclared_final_flags,
+                        },
+                    )?;
+                }
                 let stored_expr = if preserve_source {
                     value.as_ref().clone()
                 } else {
@@ -884,9 +911,10 @@ fn process_nested_modifications_recursive(
                 final_flags: nested_final_flags,
                 ..
             } => {
-                let target_name = target.to_string();
                 let mut nested_prefix = prefix.clone();
-                nested_prefix.push(target_name, Vec::new());
+                for part in &target.parts {
+                    nested_prefix.push(part.to_string(), Vec::new());
+                }
                 process_nested_modifications_recursive(
                     ctx,
                     &nested_prefix,

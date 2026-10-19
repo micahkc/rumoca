@@ -215,7 +215,7 @@ pub fn referenced_unloaded_source_root_paths(
     loaded_source_root_path_keys: &HashSet<String>,
 ) -> Vec<String> {
     let mut seen_source_root_paths = HashSet::new();
-    let mut referenced_paths = Vec::new();
+    let mut remaining = Vec::new();
     for source_root_path in source_root_paths {
         let path_key = canonical_path_key(source_root_path);
         if !seen_source_root_paths.insert(path_key.clone()) {
@@ -224,13 +224,54 @@ pub fn referenced_unloaded_source_root_paths(
         if loaded_source_root_path_keys.contains(&path_key) {
             continue;
         }
-        let should_load =
-            should_load_source_root_for_source(source, Path::new(source_root_path)).unwrap_or(true);
-        if should_load {
-            referenced_paths.push(source_root_path.clone());
-        }
+        remaining.push(source_root_path.clone());
     }
-    referenced_paths
+
+    // A root is needed when the source names it, or when an already selected
+    // root names it: `top.mo` using `B.M` whose body calls `A.f` needs both
+    // `B` and `A` (MLS §13.3 lookup crosses library boundaries). Iterate to a
+    // fixpoint, scanning each newly selected root's own text.
+    let mut selected = HashSet::new();
+    let mut frontier: Vec<String> = Vec::new();
+    let mut scan_texts = vec![source.to_string()];
+    while !scan_texts.is_empty() && !remaining.is_empty() {
+        let (needed, rest): (Vec<_>, Vec<_>) = remaining.into_iter().partition(|path| {
+            scan_texts.iter().any(|text| {
+                should_load_source_root_for_source(text, Path::new(path)).unwrap_or(true)
+            })
+        });
+        remaining = rest;
+        frontier.clear();
+        for path in needed {
+            selected.insert(path.clone());
+            frontier.push(path);
+        }
+        scan_texts = if remaining.is_empty() {
+            Vec::new()
+        } else {
+            frontier
+                .iter()
+                .flat_map(|path| source_root_texts(Path::new(path)))
+                .collect()
+        };
+    }
+
+    let mut emitted = HashSet::new();
+    source_root_paths
+        .iter()
+        .filter(|path| selected.contains(*path) && emitted.insert((*path).clone()))
+        .cloned()
+        .collect()
+}
+
+/// Source texts of a source root, for root-reference scanning. Unreadable
+/// files are skipped: they cannot contribute references.
+fn source_root_texts(path: &Path) -> Vec<String> {
+    crate::package_layout::collect_source_root_source_files(path)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|file| fs::read_to_string(file).ok())
+        .collect()
 }
 
 fn existing_source_root_claims(
@@ -650,6 +691,34 @@ end SE2;
         assert_eq!(
             referenced_unloaded_source_root_paths(source, &source_root_paths, &loaded),
             vec!["/tmp/A".to_string(), "/tmp/C".to_string()]
+        );
+    }
+
+    #[test]
+    fn referenced_unloaded_source_root_paths_follows_references_between_file_roots() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let lib_a = temp.path().join("A.mo");
+        let lib_b = temp.path().join("Bfile.mo");
+        let lib_c = temp.path().join("C.mo");
+        std::fs::write(
+            &lib_a,
+            "package A function f input Real a; output Real b; algorithm b := 2*a; end f; end A;",
+        )
+        .expect("write A");
+        std::fs::write(
+            &lib_b,
+            "package Bfile model M Real x; equation der(x) = -A.f(x); end M; end Bfile;",
+        )
+        .expect("write Bfile");
+        std::fs::write(&lib_c, "package C end C;").expect("write C");
+        let paths = [&lib_a, &lib_b, &lib_c]
+            .map(|path| path.to_string_lossy().to_string())
+            .to_vec();
+        let source = "model top Bfile.M m; end top;";
+        assert_eq!(
+            referenced_unloaded_source_root_paths(source, &paths, &HashSet::new()),
+            vec![paths[0].clone(), paths[1].clone()],
+            "a root named only by another selected root must load; an unnamed one must not"
         );
     }
 

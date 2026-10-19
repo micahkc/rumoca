@@ -1,7 +1,8 @@
 use super::type_overrides::{
     TypeOverrideMap, build_type_override_map, class_redeclare_modifier_args,
-    extract_component_class_overrides, find_nested_class_in_hierarchy,
-    resolve_class_override_modifier_targets, validate_component_class_redeclare_target,
+    class_redeclare_modifier_prefixes, extract_component_class_overrides,
+    find_nested_class_in_hierarchy, resolve_class_override_modifier_targets,
+    validate_component_class_redeclare_target,
 };
 use super::{InstantiateContext, InstantiateError, InstantiateResult, location_to_span};
 use rumoca_ir_ast as ast;
@@ -291,7 +292,8 @@ pub(super) fn resolve_component_nested_type_overrides(
                         effective_def_id,
                         class_redeclare_target_ref(mod_expr),
                     )
-                    .with_modifier_args(modifier_args),
+                    .with_modifier_args(modifier_args)
+                    .with_modifier_prefixes(class_redeclare_modifier_prefixes(mod_expr)),
                 );
                 has_forwarding_class_redeclare = true;
             }

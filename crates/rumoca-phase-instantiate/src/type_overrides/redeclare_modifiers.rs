@@ -58,3 +58,12 @@ pub(crate) fn class_redeclare_modifier_args(mod_expr: &ast::Expression) -> Vec<a
         _ => Vec::new(),
     }
 }
+
+/// Source prefixes of [`class_redeclare_modifier_args`], parallel to them.
+pub(crate) fn class_redeclare_modifier_prefixes(
+    mod_expr: &ast::Expression,
+) -> Vec<ast::ModifierArgPrefixes> {
+    crate::component_redeclarations::class_modification_arguments(mod_expr)
+        .map(|(_, arguments, _)| arguments.into_iter().map(|a| a.prefixes).collect())
+        .unwrap_or_default()
+}

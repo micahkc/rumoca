@@ -481,6 +481,17 @@ pub struct ClassOverride {
     pub target_ref: Option<ComponentReference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifier_args: Vec<Expression>,
+    /// Source prefixes of `modifier_args`, parallel to it (MLS §7.2/§7.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modifier_prefixes: Vec<ModifierArgPrefixes>,
+}
+
+/// Source prefixes of one class-modification argument (MLS §7.2.5, §7.2.6, §7.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModifierArgPrefixes {
+    pub each: bool,
+    pub final_: bool,
+    pub redeclare: bool,
 }
 
 pub type ClassOverrideMap = FastIndexMap<DefId, ClassOverride>;
@@ -498,11 +509,18 @@ impl ClassOverride {
             target_def_id,
             target_ref,
             modifier_args: Vec::new(),
+            modifier_prefixes: Vec::new(),
         }
     }
 
     pub fn with_modifier_args(mut self, modifier_args: Vec<Expression>) -> Self {
         self.modifier_args = modifier_args;
+        self
+    }
+
+    /// Attach the source prefixes of `modifier_args` (parallel to them).
+    pub fn with_modifier_prefixes(mut self, modifier_prefixes: Vec<ModifierArgPrefixes>) -> Self {
+        self.modifier_prefixes = modifier_prefixes;
         self
     }
 }
