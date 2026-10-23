@@ -1,11 +1,13 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde::Serialize;
 
-use rumoca_sim::{BuildSimulationTimings, SimOptions, SimSolverMode};
+use rumoca_sim::{
+    BuildSimulationTimings, PreparedIntegrator, SimOptions, SimResult, SimSolverMode,
+};
 
 use crate::cli::{
     DiagnosticsArgs, ModelInputArgs, ModelOptions, SimulateSolverMode,
@@ -64,6 +66,21 @@ pub struct SimBenchArgs {
     /// reusable rk-like session, depending on this selection.
     #[arg(long, value_enum)]
     pub(crate) solver: Option<BenchSolverMode>,
+
+    /// Time every solver through the prepared batch run `rumoca sim` uses, so
+    /// solvers compared on one model differ only in the integrator. Without it
+    /// the rk-like hot path steps a live session to each output time.
+    #[arg(long)]
+    pub(crate) batch: bool,
+
+    /// Write the last timed run's trajectory as CSV. Needs a batch run:
+    /// `--batch`, or the BDF/auto solver.
+    #[arg(long, value_name = "CSV")]
+    pub(crate) trajectory: Option<PathBuf>,
+
+    /// Stop a run that exceeds this wall-clock budget, in seconds.
+    #[arg(long)]
+    pub(crate) max_wall_seconds: Option<f64>,
 
     /// Emit a JSON benchmark report instead of human-readable text.
     #[arg(long)]
@@ -129,10 +146,49 @@ impl BenchWindow {
 struct HotRunSummary {
     points: usize,
     final_time: Option<f64>,
+    trajectory: Option<SimResult>,
+}
+
+/// The numerical work of one hot run, counted from its start.
+#[derive(Debug, Default, Serialize)]
+struct HotRunCounts {
+    integrator: Option<&'static str>,
+    solver_steps: u64,
+    root_hits: u64,
+    derivative_evaluations: u64,
+    jacobian_vector_products: u64,
+    newton_matrix_setups: u64,
+}
+
+impl HotRunCounts {
+    fn reset() {
+        rumoca_sim::reset_step_counts();
+        rumoca_sim::reset_evaluation_counts();
+    }
+
+    fn read() -> Self {
+        let steps = rumoca_sim::step_counts();
+        let evaluations = rumoca_sim::evaluation_counts();
+        Self {
+            integrator: steps.integrator,
+            solver_steps: steps.solver_steps,
+            root_hits: steps.root_hits,
+            derivative_evaluations: evaluations.derivatives,
+            jacobian_vector_products: evaluations.directional_derivatives,
+            newton_matrix_setups: evaluations.newton_matrix_setups,
+        }
+    }
+}
+
+/// The timed hot runs and what the last one produced.
+struct HotRuns {
+    seconds: Vec<f64>,
+    last: HotRunSummary,
+    last_counts: HotRunCounts,
 }
 
 enum PreparedHotBench {
-    Bdf(Box<rumoca_sim::PreparedSimulation>),
+    Batch(Box<rumoca_sim::PreparedSimulation>, PreparedIntegrator),
     RkLike(Box<RkLikeHotBench>),
 }
 
@@ -167,6 +223,7 @@ struct SimBenchReport {
     best_realtime_factor: f64,
     last_points: usize,
     last_final_time: Option<f64>,
+    last_run_counts: HotRunCounts,
 }
 
 pub(crate) fn run_sim_bench(args: SimBenchArgs) -> Result<()> {
@@ -188,6 +245,7 @@ pub(crate) fn run_sim_bench(args: SimBenchArgs) -> Result<()> {
         t_end,
         dt: bench.dt,
         solver_mode: bench.solver_mode,
+        max_wall_seconds: args.max_wall_seconds,
         ..SimOptions::default()
     };
     if let Some(atol) = bench.atol {
@@ -198,7 +256,11 @@ pub(crate) fn run_sim_bench(args: SimBenchArgs) -> Result<()> {
     }
 
     let prepare_start = Instant::now();
-    let (mut prepared, prepare_timings) = PreparedHotBench::build(result.dae.as_ref(), &opts)?;
+    let (mut prepared, prepare_timings) =
+        PreparedHotBench::build(result.dae.as_ref(), &opts, args.batch)?;
+    if args.trajectory.is_some() && matches!(prepared, PreparedHotBench::RkLike(_)) {
+        bail!("--trajectory needs a batch run: pass --batch with the rk-like solver");
+    }
     let prepare_elapsed = prepare_start.elapsed();
     let prepare_seconds = duration_secs(prepare_elapsed);
 
@@ -209,20 +271,16 @@ pub(crate) fn run_sim_bench(args: SimBenchArgs) -> Result<()> {
     }
 
     rumoca_sim::row_eval_trace::reset();
-    let mut run_seconds = Vec::with_capacity(args.iterations);
-    let mut last_points = 0;
-    let mut last_final_time = None;
-    for _ in 0..args.iterations {
-        let run_start = Instant::now();
-        let summary = prepared
-            .run_hot()
-            .map_err(|err| anyhow::anyhow!("hot simulation failed: {err}"))?;
-        let elapsed = run_start.elapsed();
-        run_seconds.push(duration_secs(elapsed));
-        last_points = summary.points;
-        last_final_time = summary.final_time;
-    }
+    let HotRuns {
+        seconds: run_seconds,
+        last,
+        last_counts,
+    } = time_hot_runs(&mut prepared, args.iterations)?;
     rumoca_sim::row_eval_trace::snapshot("sim-bench");
+    if let (Some(path), Some(trajectory)) = (args.trajectory.as_deref(), last.trajectory.as_ref()) {
+        rumoca_sim::report::write_csv_results(trajectory, path)
+            .with_context(|| format!("failed to write trajectory {}", path.display()))?;
+    }
 
     let hot_total_seconds = run_seconds.iter().sum::<f64>();
     let hot_average_seconds = hot_total_seconds / args.iterations as f64;
@@ -251,8 +309,9 @@ pub(crate) fn run_sim_bench(args: SimBenchArgs) -> Result<()> {
         hot_worst_seconds,
         average_realtime_factor: realtime_factor(sim_span, hot_average_seconds),
         best_realtime_factor: realtime_factor(sim_span, hot_best_seconds),
-        last_points,
-        last_final_time,
+        last_points: last.points,
+        last_final_time: last.final_time,
+        last_run_counts: last_counts,
     };
 
     if args.json {
@@ -263,31 +322,56 @@ pub(crate) fn run_sim_bench(args: SimBenchArgs) -> Result<()> {
     Ok(())
 }
 
+/// Run `iterations` timed hot runs, counting the numerical work of each.
+fn time_hot_runs(prepared: &mut PreparedHotBench, iterations: usize) -> Result<HotRuns> {
+    let mut seconds = Vec::with_capacity(iterations);
+    let mut last = None;
+    let mut last_counts = HotRunCounts::default();
+    for _ in 0..iterations {
+        HotRunCounts::reset();
+        let run_start = Instant::now();
+        let summary = prepared
+            .run_hot()
+            .map_err(|err| anyhow::anyhow!("hot simulation failed: {err}"))?;
+        seconds.push(duration_secs(run_start.elapsed()));
+        last_counts = HotRunCounts::read();
+        last = Some(summary);
+    }
+    let last = last.ok_or_else(|| anyhow::anyhow!("no hot run was timed"))?;
+    Ok(HotRuns {
+        seconds,
+        last,
+        last_counts,
+    })
+}
+
 impl PreparedHotBench {
     fn build(
         dae: &rumoca_compile::compile::Dae,
         opts: &SimOptions,
+        batch: bool,
     ) -> Result<(Self, BuildSimulationTimings)> {
-        match opts.solver_mode {
-            SimSolverMode::RkLike => {
+        let integrator = match opts.solver_mode {
+            SimSolverMode::RkLike if !batch => {
                 let (bench, timings) = RkLikeHotBench::build(dae, opts)?;
-                Ok((Self::RkLike(Box::new(bench)), timings))
+                return Ok((Self::RkLike(Box::new(bench)), timings));
             }
-            SimSolverMode::Auto | SimSolverMode::Bdf => {
-                rumoca_sim::build_simulation_with_stage_timing(dae, opts, ignore_build_stage)
-                    .map(|(prepared, timings)| (Self::Bdf(Box::new(prepared)), timings))
-                    .map_err(|err| anyhow::anyhow!("failed to prepare simulation: {err}"))
-            }
-        }
+            SimSolverMode::RkLike => PreparedIntegrator::Rk45,
+            SimSolverMode::Auto | SimSolverMode::Bdf => PreparedIntegrator::Bdf,
+        };
+        rumoca_sim::build_simulation_with_stage_timing(dae, opts, ignore_build_stage)
+            .map(|(prepared, timings)| (Self::Batch(Box::new(prepared), integrator), timings))
+            .map_err(|err| anyhow::anyhow!("failed to prepare simulation: {err}"))
     }
 
     fn run_hot(&mut self) -> Result<HotRunSummary> {
         match self {
-            Self::Bdf(prepared) => {
-                let sim = prepared.run()?;
+            Self::Batch(prepared, integrator) => {
+                let sim = prepared.run_with(*integrator)?;
                 Ok(HotRunSummary {
                     points: sim.times.len(),
                     final_time: sim.times.last().copied(),
+                    trajectory: Some(sim),
                 })
             }
             Self::RkLike(prepared) => prepared.run_hot(),
@@ -328,6 +412,7 @@ impl RkLikeHotBench {
         Ok(HotRunSummary {
             points: self.sample_times.len(),
             final_time: Some(self.session.time()),
+            trajectory: None,
         })
     }
 }
@@ -541,5 +626,16 @@ fn print_human_report(report: &SimBenchReport) {
             .last_final_time
             .map(|time| format!("{time:.6}s"))
             .unwrap_or_else(|| "n/a".to_string())
+    );
+    let counts = &report.last_run_counts;
+    println!(
+        "  Last run work ({}): {} steps, {} roots, {} derivative evaluations, \
+         {} Jacobian-vector products, {} Newton matrix setups",
+        counts.integrator.unwrap_or("n/a"),
+        counts.solver_steps,
+        counts.root_hits,
+        counts.derivative_evaluations,
+        counts.jacobian_vector_products,
+        counts.newton_matrix_setups
     );
 }

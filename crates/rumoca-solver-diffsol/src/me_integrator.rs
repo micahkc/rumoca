@@ -20,7 +20,7 @@ use diffsol::{
 use rumoca_solver::fmi_me::{
     MeAdvanceRequest, MeContinuousPoint, MeDerivativeHandle, MeIntegrationError,
     MeIntegratorBackend, MeNumericalFailure, MeNumericalSetup, MeStepCandidate,
-    accepted_interval_contains, accepted_step_roundoff,
+    accepted_interval_contains, accepted_step_roundoff, note_newton_matrix_setups,
 };
 use self_cell::self_cell;
 
@@ -259,9 +259,15 @@ impl MeIntegratorBackend for DiffsolBdfIntegrator {
             method
                 .set_stop_time(latest)
                 .map_err(|error| numerical(MeNumericalFailure::AdvanceExhausted, error))?;
-            let stop = method
-                .step()
-                .map_err(|error| numerical(MeNumericalFailure::AdvanceExhausted, error))?;
+            let setups_before = method.get_statistics().number_of_linear_solver_setups;
+            let stop = method.step();
+            let setups = method
+                .get_statistics()
+                .number_of_linear_solver_setups
+                .saturating_sub(setups_before);
+            note_newton_matrix_setups(setups as u64);
+            let stop =
+                stop.map_err(|error| numerical(MeNumericalFailure::AdvanceExhausted, error))?;
             if matches!(stop, OdeSolverStopReason::RootFound(..)) {
                 return Err(MeIntegrationError::numerical(
                     METHOD,

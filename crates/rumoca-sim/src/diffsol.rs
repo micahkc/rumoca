@@ -162,6 +162,16 @@ impl PreparedSimulation {
         simulate_prepared(self)
     }
 
+    /// Run the prepared component under a named integrator instead of BDF,
+    /// through the same batch host [`Self::run`] uses, so integrators compared
+    /// on one prepared model differ only in the numerical plugin.
+    pub fn run_with(
+        &self,
+        integrator: PreparedIntegrator,
+    ) -> Result<rumoca_solver::SimResult, SimError> {
+        simulate_prepared_with(self, integrator.factory())
+    }
+
     pub fn check_initialization(&self) -> Result<(), SimError> {
         check_prepared_component(self)
     }
@@ -278,7 +288,34 @@ pub(crate) fn simulate_probed(
     simulate_prepared(prepared)
 }
 
+/// The integrators a [`PreparedSimulation`] can run under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreparedIntegrator {
+    /// Diffsol variable-order BDF, what [`PreparedSimulation::run`] uses.
+    Bdf,
+    /// Adaptive Dormand-Prince 5(4).
+    #[cfg(feature = "solver-rk45")]
+    Rk45,
+}
+
+impl PreparedIntegrator {
+    fn factory(self) -> crate::me_backend::IntegratorFactory {
+        match self {
+            Self::Bdf => BDF_INTEGRATOR,
+            #[cfg(feature = "solver-rk45")]
+            Self::Rk45 => crate::rk45::integrator_factory(),
+        }
+    }
+}
+
 fn simulate_prepared(prepared: &PreparedSimulation) -> Result<rumoca_solver::SimResult, SimError> {
+    simulate_prepared_with(prepared, BDF_INTEGRATOR)
+}
+
+fn simulate_prepared_with(
+    prepared: &PreparedSimulation,
+    integrator: crate::me_backend::IntegratorFactory,
+) -> Result<rumoca_solver::SimResult, SimError> {
     let options = batch_options(&prepared.root_location, &prepared.opts)?;
     let mut cursor = rumoca_solver::fmi_me::driver::batch_output_cursor(&options)?;
     let mut retained =
@@ -293,7 +330,7 @@ fn simulate_prepared(prepared: &PreparedSimulation) -> Result<rumoca_solver::Sim
     if host.is_terminated() {
         return Ok(host.finish());
     }
-    let plugin = plugin_for_host(&host, &prepared.opts, BDF_INTEGRATOR)?;
+    let plugin = plugin_for_host(&host, &prepared.opts, integrator)?;
     let mut session = host.into_session(plugin)?;
     session.run_to_stop(&mut cursor)?;
     Ok(session.finish())

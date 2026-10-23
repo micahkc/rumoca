@@ -648,7 +648,7 @@ pub enum SimSubcommand {
     /// Print a commented rumoca-scenario.toml scenario template (e.g. `sim init > rumoca-scenario.toml`)
     Init,
     /// Benchmark compile, preparation, and hot simulation throughput
-    Bench(sim_bench::SimBenchArgs),
+    Bench(Box<sim_bench::SimBenchArgs>),
 }
 
 // Accept the scenario as a positional (matching `sim` / `sim bench`, which take
@@ -1436,7 +1436,7 @@ fn run_sim(args: SimCommandArgs) -> Result<()> {
         Some(SimSubcommand::Check(check_args)) => run_config_check(check_args),
         #[cfg(feature = "scheduled-sim")]
         Some(SimSubcommand::Init) => run_config_init(),
-        Some(SimSubcommand::Bench(bench_args)) => sim_bench::run_sim_bench(bench_args),
+        Some(SimSubcommand::Bench(bench_args)) => sim_bench::run_sim_bench(*bench_args),
         #[cfg(not(feature = "scheduled-sim"))]
         Some(_) => bail!(
             "this rumoca binary was built without scheduled scheduled simulation support; \

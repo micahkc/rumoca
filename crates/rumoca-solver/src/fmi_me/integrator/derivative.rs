@@ -30,6 +30,43 @@ use crate::fmi_me::{MeError, MeTime, instance::MeKernelCell};
 
 thread_local! {
     static TRIAL_DISCARDS: Cell<u64> = const { Cell::new(0) };
+    static DERIVATIVE_EVALUATIONS: Cell<u64> = const { Cell::new(0) };
+    static DIRECTIONAL_EVALUATIONS: Cell<u64> = const { Cell::new(0) };
+    static NEWTON_MATRIX_SETUPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The numerical work plugins on this thread requested since the last
+/// [`reset_evaluation_counts`]: what an integrator comparison counts, read
+/// without any plugin reporting on itself except its Newton matrix setups.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeEvaluationCounts {
+    /// State-derivative (right-hand side) evaluations through a retained handle.
+    pub derivatives: u64,
+    /// Jacobian-vector products through a retained handle.
+    pub directional_derivatives: u64,
+    /// Newton iteration matrices a plugin formed (and factored), as it reports
+    /// them through [`note_newton_matrix_setups`].
+    pub newton_matrix_setups: u64,
+}
+
+#[must_use]
+pub fn evaluation_counts() -> MeEvaluationCounts {
+    MeEvaluationCounts {
+        derivatives: DERIVATIVE_EVALUATIONS.with(Cell::get),
+        directional_derivatives: DIRECTIONAL_EVALUATIONS.with(Cell::get),
+        newton_matrix_setups: NEWTON_MATRIX_SETUPS.with(Cell::get),
+    }
+}
+
+pub fn reset_evaluation_counts() {
+    DERIVATIVE_EVALUATIONS.with(|count| count.set(0));
+    DIRECTIONAL_EVALUATIONS.with(|count| count.set(0));
+    NEWTON_MATRIX_SETUPS.with(|count| count.set(0));
+}
+
+/// Record Newton iteration matrices an implicit plugin formed.
+pub fn note_newton_matrix_setups(setups: u64) {
+    NEWTON_MATRIX_SETUPS.with(|count| count.set(count.get() + setups));
 }
 
 /// Recoverable trial discards recorded on this thread since the last
@@ -204,6 +241,7 @@ impl DerivativeCell {
         out: &mut [f64],
     ) -> Result<(), MeIntegrationError> {
         self.require_active("a state-derivative evaluation")?;
+        DERIVATIVE_EVALUATIONS.with(|count| count.set(count.get() + 1));
         // A method that retries after a discard can form its next trial from
         // the discarded NaN values. For a discarding component that trial is
         // one more point it cannot evaluate, not a contract failure.
@@ -226,6 +264,7 @@ impl DerivativeCell {
         out: &mut [f64],
     ) -> Result<(), MeIntegrationError> {
         self.require_active("a directional-derivative evaluation")?;
+        DIRECTIONAL_EVALUATIONS.with(|count| count.set(count.get() + 1));
         self.component
             .directional_derivative_into(time, states, self.event_boundary.get(), seed, out)
             .map_err(MeIntegrationError::from)
@@ -592,6 +631,35 @@ mod tests {
             controller.take_error(),
             Some(MeIntegrationError::DerivativeCapabilityInactive { .. })
         ));
+    }
+
+    /// The counters record what a plugin evaluated inside open windows, so a
+    /// refused request outside one is no work.
+    #[test]
+    fn evaluation_counts_record_admitted_requests_only() {
+        let controller = controller();
+        let handle = controller.issue_handle();
+        reset_evaluation_counts();
+        assert!(handle.derivatives(1.0, &[2.0]).is_err());
+        drop(controller.take_error());
+        {
+            let _window = controller.activate();
+            let mut out = [0.0];
+            handle.derivatives_into(1.0, &[2.0], &mut out);
+            handle.derivatives_into(1.0, &[3.0], &mut out);
+            handle.directional_derivative_into(1.0, &[2.0], &[1.0], &mut out);
+        }
+        note_newton_matrix_setups(3);
+        assert_eq!(
+            evaluation_counts(),
+            MeEvaluationCounts {
+                derivatives: 2,
+                directional_derivatives: 1,
+                newton_matrix_setups: 3,
+            }
+        );
+        reset_evaluation_counts();
+        assert_eq!(evaluation_counts(), MeEvaluationCounts::default());
     }
 
     /// The plugin-visible surface can observe that a refusal happened, but it

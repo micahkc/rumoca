@@ -24,6 +24,7 @@ pub use rumoca_eval_solve::{
 };
 use rumoca_ir_dae as dae;
 pub use rumoca_phase_solve::{fmi::finish_fmi_component, lower_solve_package, lower_solve_problem};
+pub use rumoca_solver::fmi_me::{MeEvaluationCounts, evaluation_counts, reset_evaluation_counts};
 pub use rumoca_solver::{
     DataSeries, DiffsolMethod, HotpathStatsSnapshot, ObjectiveGradient, ProjectionFallback,
     ProjectionFallbackCounts, ProjectionFallbackReport, ProjectionSite, RunningKind, RunningTerm,
@@ -104,7 +105,7 @@ mod wasm_execution;
 pub use build_timing::BuildSimulationTimings;
 #[cfg(feature = "solver-diffsol")]
 pub use diffsol::{
-    PreparedSimulation, build_simulation, build_simulation_with_stage_timing,
+    PreparedIntegrator, PreparedSimulation, build_simulation, build_simulation_with_stage_timing,
     build_simulation_with_stage_timing_and_lowered_model, check_initialization,
     check_prepared_initialization, run_prepared_simulation, simulate, simulate_dae,
 };

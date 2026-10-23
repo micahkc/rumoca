@@ -37,7 +37,9 @@ pub mod time_only;
 
 pub(super) use derivative::{MeDerivativeComponent, MeDerivativeController};
 pub use derivative::{
-    MeDerivativeHandle, MeDerivativeRefused, reset_trial_discard_count, trial_discard_count,
+    MeDerivativeHandle, MeDerivativeRefused, MeEvaluationCounts, evaluation_counts,
+    note_newton_matrix_setups, reset_evaluation_counts, reset_trial_discard_count,
+    trial_discard_count,
 };
 
 #[cfg(test)]
