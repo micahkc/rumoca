@@ -611,11 +611,11 @@ fn wire_v12_round_trip_preserves_checked_quotients_and_their_provenance() {
 
 #[test]
 fn wire_v12_round_trip_preserves_provenance_without_inline_source_copies() {
-    let source = TestSource::new("42");
-    let literal = source.source("42", 0);
+    let source = TestSource::new("9417");
+    let literal = source.source("9417", 0);
     let dae = Dae::construct(source.map, |dae| {
         dae.expressions(|expr| {
-            expr.at(literal).literal(DaeLiteral::Integer(42))?;
+            expr.at(literal).literal(DaeLiteral::Integer(9417))?;
             Ok(())
         })
     })
@@ -623,7 +623,7 @@ fn wire_v12_round_trip_preserves_provenance_without_inline_source_copies() {
 
     let json = serde_json::to_string(&dae).unwrap();
     assert_eq!(
-        json.matches("42").count(),
+        json.matches("9417").count(),
         2,
         "source text plus literal value"
     );
@@ -631,14 +631,14 @@ fn wire_v12_round_trip_preserves_provenance_without_inline_source_copies() {
     assert_eq!(decoded.schema_version(), DAE_SCHEMA_VERSION);
     decoded.inspect(|view| {
         let expression = view.expression(view.expression_id(0).unwrap()).unwrap();
-        assert_eq!(view.source_text(expression.provenance()), Some("42"));
+        assert_eq!(view.source_text(expression.provenance()), Some("9417"));
     });
 
     let binary = bincode::serialize(&dae).unwrap();
     let decoded_binary: Dae = bincode::deserialize(&binary).unwrap();
     decoded_binary.inspect(|view| {
         let expression = view.expression(view.expression_id(0).unwrap()).unwrap();
-        assert_eq!(view.source_text(expression.provenance()), Some("42"));
+        assert_eq!(view.source_text(expression.provenance()), Some("9417"));
     });
 
     let wrong_version = json.replacen(

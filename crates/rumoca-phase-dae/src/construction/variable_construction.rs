@@ -326,6 +326,18 @@ fn lower_variable_attributes<'dae>(
         state_select: variable.flat.state_select,
         description: variable.flat.description.clone(),
         vendor_annotations: variable.flat.vendor_annotations.clone(),
+        physical: dae::PhysicalAttributes {
+            flow: variable.flat.flow,
+            stream: variable.flat.stream,
+            quantity: variable.flat.quantity.clone(),
+            display_unit: variable.flat.display_unit.clone(),
+            type_name: context
+                .flat
+                .variable_declared_type_names
+                .get(&variable.flat.name)
+                .or_else(|| context.flat.variable_type_names.get(&variable.flat.name))
+                .cloned(),
+        },
         causality,
         is_tunable: matches!(variable.role, RuntimeVariableRole::Parameter)
             && !derived_parameter

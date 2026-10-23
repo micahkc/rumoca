@@ -79,6 +79,24 @@ carries the annotations of its declaration. Annotations on a record or model
 component are not copied to its fields. The compiler assigns these entries no
 meaning.
 
+## Physical Attributes and Connection Provenance
+
+`variable.attributes.physical` carries declaration facts that a physical
+analysis (energy, passivity, unit checks) needs and that the DAE equations
+alone do not show:
+
+- `flow`, `stream` — the connector prefixes (MLS §9.3);
+- `quantity`, `display_unit` — the predefined-type attributes (MLS §4.9.1);
+- `type_name` — the declared type, e.g. `Modelica.Units.SI.Force`, or `Real`.
+
+Equations that connections generate carry the origin
+`{"generated": "connection_equation"}` (potential equalities) or
+`{"generated": "flow_balance_equation"}` (flow sums) in their `provenance`.
+Their span lies in the `connect(...)` that produced them (at its first
+endpoint), including for members of a connector-level `connect(a, b)`, so the
+equations of one `connect` share a span. Pair a flow balance with its potentials through the members'
+`component_reference` (the same connector instance) and `physical.flow`.
+
 ## Design Rule: Language Knowledge Lives in Targets
 
 Rumoca's compiler phases are deliberately target-agnostic: no Rust code

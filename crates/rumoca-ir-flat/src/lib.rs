@@ -123,6 +123,11 @@ pub struct Model {
     /// Keys match `variables` and values preserve resolved type identity for rendering.
     #[serde(default)]
     pub variable_type_names: VarNameIndexMap<String>,
+    /// The type each variable was declared with, as written before resolving
+    /// short-class aliases (e.g. `Modelica.Units.SI.Force` where
+    /// `variable_type_names` holds `Real`). Descriptive metadata.
+    #[serde(default)]
+    pub variable_declared_type_names: VarNameIndexMap<String>,
     /// Flat-output `final` qualifier flags keyed by variable name (MLS §7.2.6).
     ///
     /// When present and true, codegen should emit `final` before the declaration prefix.

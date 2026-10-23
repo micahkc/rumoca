@@ -143,6 +143,19 @@ fn resolve_flat_output_type_name(tree: &ast::ClassTree, mut type_id: TypeId) -> 
     None
 }
 
+/// The type a component was declared with, before resolving short-class
+/// aliases: the qualified name of the declared class (e.g.
+/// `Modelica.Units.SI.Force`), else the type name as written.
+pub(crate) fn declared_type_name(
+    instance: &ast::InstanceData,
+    tree: &ast::ClassTree,
+) -> Option<String> {
+    instance
+        .type_def_id
+        .and_then(|def_id| tree.def_map.get(&def_id).cloned())
+        .or_else(|| (!instance.type_name.is_empty()).then(|| instance.type_name.clone()))
+}
+
 pub(crate) fn flat_output_type_name(
     instance: &ast::InstanceData,
     canonical_type_id: TypeId,

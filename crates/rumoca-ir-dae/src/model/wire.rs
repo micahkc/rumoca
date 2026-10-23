@@ -1407,6 +1407,7 @@ fn define_variables<'dae>(
             state_select: attributes.state_select,
             description: attributes.description.clone(),
             vendor_annotations: attributes.vendor_annotations.clone(),
+            physical: attributes.physical.clone(),
             causality: attributes.causality,
             is_tunable: attributes.is_tunable,
             is_held: attributes.is_held,

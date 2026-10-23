@@ -166,6 +166,7 @@ fn project_variables(view: dae::DaeView<'_>) -> Result<Vec<Value>, DaeBackendErr
                 "state_select": variable.state_select(),
                 "description": variable.description(),
                 "vendor_annotations": vendor_annotations_json(variable.vendor_annotations()),
+                "physical": variable.physical(),
                 "causality": variable.causality(),
                 "tunable": variable.is_tunable(),
                 "origin": variable.origin(),

@@ -283,7 +283,31 @@ Eq({{ expr(id) }}, {{ "_zeros(" ~ shape_of(dae.expressions[id].value_type_id) ~ 
         "unit": {{ pystr(v.attributes.unit) }},
         "description": {{ pystr(v.attributes.description) }},
         "vendor_annotations": {{ pyval(v.attributes.vendor_annotations) }},
+        "minimum_values": {{ numeric_values(v.attributes.minimum_values) }},
+        "maximum_values": {{ numeric_values(v.attributes.maximum_values) }},
+        "nominal_values": {{ numeric_values(v.attributes.nominal_values) }},
+        "state_select": {{ pyval(v.attributes.state_select) }},
+        "causality": {{ pyval(v.attributes.causality) }},
+        "path": {{ component_path(v) }},
+        "physical": {{ pyval(v.attributes.physical) if v.attributes.physical is defined else "None" }},
     },
+{%- endmacro -%}
+
+{#- The instance path of a variable (`mass.a.f` -> ["mass", "a", "f"]),
+    from its component reference rather than by splitting the flat name. -#}
+{%- macro component_path(v) -%}
+{%- if v.attributes.component_reference is none -%}None
+{%- else -%}[{% for part in v.attributes.component_reference.parts %}{{ pystr(part.ident) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+{%- endif -%}
+{%- endmacro -%}
+
+{#- Where an equation came from: "source", or the generated kind
+    ("connection_equation", "flow_balance_equation", ...), with its span.
+    Equations generated from one `connect` share a span. -#}
+{%- macro owner_origin(owner) -%}
+{%- set prov = owner.provenance -%}
+{%- set o = prov.origin -%}
+{"origin": {{ pystr(o.generated if o is mapping else o) }}, "span": ({{ prov.span.source }}, {{ prov.span.start }}, {{ prov.span.end }})}
 {%- endmacro -%}
 
 {%- macro variable_list(name, roles) -%}
@@ -580,6 +604,13 @@ def equations(call=_call):
 
 
 EQUATIONS = equations()
+
+# Provenance of each entry of `EQUATIONS`, in the same order.
+EQUATION_ORIGINS = [
+{%- for owner in dae.systems.continuous.owners %}
+    {{ owner_origin(owner) }},
+{%- endfor %}
+]
 
 {{ variable_list("PARAMETERS", ["parameter", "constant"]) }}
 

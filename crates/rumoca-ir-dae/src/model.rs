@@ -160,7 +160,9 @@ pub(crate) use construction_checks::{
 /// 39 records checked evaluability of `final` and `Evaluate=true` parameters.
 /// 40 carries each function's MLS §18.3 inline request on the wire.
 /// 41 carries vendor annotations of variables and of the model (ANN-018).
-pub const DAE_SCHEMA_VERSION: u16 = 41;
+/// 42 carries each variable's declared physical attributes (flow/stream
+/// prefixes, `quantity`, `displayUnit`, declared type name).
+pub const DAE_SCHEMA_VERSION: u16 = 42;
 
 pub use domains::Domains;
 pub(crate) use domains::insert_domain;
@@ -216,6 +218,7 @@ pub(crate) struct VariableAttributesWire {
     state_select: StateSelect,
     description: Option<String>,
     vendor_annotations: VendorAnnotations,
+    physical: PhysicalAttributes,
     pub(crate) causality: VariableCausality,
     is_tunable: bool,
     is_held: bool,
@@ -295,6 +298,22 @@ pub enum VariableOrigin {
     Generated,
 }
 
+/// Declared physical attributes of a variable: the connector prefixes
+/// (MLS §9.3: `flow`, `stream`) and the predefined-type attributes that
+/// describe a physical quantity (MLS §4.9.1: `quantity`, `displayUnit`),
+/// with the name of the declared type (e.g. `Modelica.Units.SI.Force`).
+///
+/// Descriptive metadata for consumers such as energy or passivity analysis;
+/// no checked owner reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhysicalAttributes {
+    pub flow: bool,
+    pub stream: bool,
+    pub quantity: Option<String>,
+    pub display_unit: Option<String>,
+    pub type_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct VariableAttributes<'dae> {
     pub component_ref: Option<ComponentReference>,
@@ -310,6 +329,8 @@ pub struct VariableAttributes<'dae> {
     /// Vendor annotations (`__Name(...)`) of the source declaration
     /// (SPEC_0022 ANN-018).
     pub vendor_annotations: VendorAnnotations,
+    /// Declared physical attributes of the source declaration.
+    pub physical: PhysicalAttributes,
     pub causality: VariableCausality,
     pub is_tunable: bool,
     pub is_held: bool,
@@ -1189,6 +1210,7 @@ fn erase_variable_attributes(attributes: VariableAttributes<'_>) -> VariableAttr
         state_select: attributes.state_select,
         description: attributes.description,
         vendor_annotations: attributes.vendor_annotations,
+        physical: attributes.physical,
         causality: attributes.causality,
         is_tunable: attributes.is_tunable,
         is_held: attributes.is_held,

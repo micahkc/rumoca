@@ -157,6 +157,12 @@ pub(crate) fn process_component_instance(
     .with_component_member_scope(request.component_members)
     .with_component_overrides(request.component_override_map);
     rewrite_function_overrides_in_flat_variable(&mut flat_var, &rewrite_ctx)?;
+    if let Some(type_name) = variables::declared_type_name(request.instance_data, request.tree) {
+        request
+            .flat
+            .variable_declared_type_names
+            .insert(var_name.clone(), type_name);
+    }
     request.flat.variable_type_names.insert(
         var_name.clone(),
         variables::flat_output_type_name(

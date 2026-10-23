@@ -1626,15 +1626,29 @@ fn representative_connection_span(
     var_first_span: &FxHashMap<rumoca_core::VarName, rumoca_core::Span>,
     flat: &flat::Model,
 ) -> Result<rumoca_core::Span, FlattenError> {
-    vars.iter()
-        .filter_map(|var| {
+    // A member of a connector-level `connect(a, b)` (e.g. `a.f`) is not a
+    // direct endpoint; it inherits the span of its nearest connected ancestor
+    // so the set's equations point at a `connect` rather than at the member's
+    // declaration inside the connector class. Declaration spans are used only
+    // when no member reaches a `connect`.
+    let connect_span = |var: &rumoca_core::VarName| {
+        let segments = crate::path_utils::segments(var.as_str());
+        (1..=segments.len()).rev().find_map(|len| {
             var_first_span
-                .get(var)
+                .get(&rumoca_core::VarName::new(segments[..len].join(".")))
                 .copied()
                 .filter(|span| !span.is_dummy())
-                .or_else(|| flat_variable_source_span(flat, var))
         })
-        .min_by_key(|span| (span.source.0, span.start.0, span.end.0))
+    };
+    let key = |span: &rumoca_core::Span| (span.source.0, span.start.0, span.end.0);
+    vars.iter()
+        .filter_map(connect_span)
+        .min_by_key(key)
+        .or_else(|| {
+            vars.iter()
+                .filter_map(|var| flat_variable_source_span(flat, var))
+                .min_by_key(key)
+        })
         .ok_or_else(|| {
             FlattenError::missing_source_context(format!(
                 "connection set `{}` has no source span",
