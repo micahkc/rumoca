@@ -3,6 +3,7 @@
 mod admission;
 mod bindings;
 mod calls;
+mod energy;
 mod refusals;
 mod shapes;
 

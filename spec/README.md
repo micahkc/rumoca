@@ -48,6 +48,7 @@ For setup and day-to-day usage, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 | [SPEC_0053](SPEC_0053_CONSTRAINED_STATE_SELECTION.md) | Constrained State Selection | compiler/runtime | ~188 | DRAFT |
 | [SPEC_0054](SPEC_0054_PLAYGROUND_ASSISTANT.md) | Playground Assistant | tooling/web | ~101 | PROPOSED |
 | [SPEC_0055](SPEC_0055_FIXED_STEP_IMPLICIT_MIDPOINT.md) | Fixed-Step Implicit Midpoint Integrator | runtime/solver | ~95 | PROPOSED |
+| [SPEC_0056](SPEC_0056_ENERGY_BALANCE_CHANNEL.md) | Energy Balance Channel | phase/verification | ~103 | PROPOSED |
 
 ### Reference annexes
 

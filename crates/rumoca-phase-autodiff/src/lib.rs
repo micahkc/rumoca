@@ -22,6 +22,7 @@ pub mod admission;
 mod actuals;
 mod builtins;
 mod emit;
+mod energy;
 mod engine;
 mod model;
 mod refusal;
@@ -74,6 +75,11 @@ pub(crate) struct Rewrite {
 /// and followed by an argument list: `right_jacobian(` and `Lib.jacobian(` are
 /// other names and do not wake the expander.
 pub fn may_expand(source: &str) -> bool {
+    may_expand_jacobian(source) || energy::may_expand(source)
+}
+
+/// Whether `source` may hold a `jacobian(...)` site.
+fn may_expand_jacobian(source: &str) -> bool {
     source
         .match_indices(sites::SURFACE)
         .any(|(offset, _)| heads_a_call(source, offset))
@@ -114,11 +120,27 @@ pub(crate) fn plan(definition: &ast::StoredDefinition, file: &str) -> Refusable<
 }
 
 /// Expand a source text into portable standard Modelica.
+///
+/// `jacobian(...)` sites expand first (Jacobian synthesis), then `Energy(...)`
+/// annotations (energy balance proposal) on the result, so an energy expression may call a
+/// synthesized Jacobian.
 pub fn expand_source(source: &str, file: &str) -> Result<String, ExpansionError> {
-    let definition = rumoca_phase_parse::parse_to_ast(source, file)
-        .map_err(|error| ExpansionError::Parse(error.to_string()))?;
+    let parse = |text: &str| {
+        rumoca_phase_parse::parse_to_ast(text, file)
+            .map_err(|error| ExpansionError::Parse(error.to_string()))
+    };
+    let definition = parse(source)?;
     let expansion = plan(&definition, file)?;
-    Ok(apply_to_text(source, &expansion))
+    let expanded = apply_to_text(source, &expansion);
+    if !energy::may_expand(&expanded) {
+        return Ok(expanded);
+    }
+    let definition = if expansion.minted.is_empty() && expansion.rewrites.is_empty() {
+        definition
+    } else {
+        parse(&expanded)?
+    };
+    Ok(energy::expand(&expanded, &definition, file)?)
 }
 
 /// A failure of [`expand_source`].

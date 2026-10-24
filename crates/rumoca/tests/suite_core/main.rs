@@ -90,6 +90,7 @@ mod discrete_alias_orientation;
 mod discrete_array_element_equations;
 mod discrete_time_definitions;
 mod element_connection_sets;
+mod energy_balance_channel;
 mod enumeration_compact_range_test;
 mod enumeration_declarations;
 mod enumeration_literal_assertions;

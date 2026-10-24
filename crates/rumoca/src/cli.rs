@@ -1884,6 +1884,7 @@ fn run_simulation(run: SimulationRun<'_>) -> Result<()> {
             diagnostic.code, diagnostic.time, diagnostic.message
         );
     }
+    report_energy_balance(&sim);
     let projection_fallbacks = projection_report::report_projection_fallbacks();
 
     let out_path = match run.output {
@@ -1933,6 +1934,29 @@ fn run_simulation(run: SimulationRun<'_>) -> Result<()> {
     println!("{}", out_path.display());
 
     Ok(())
+}
+
+/// Print the energy balance channel's worst residual, relative to the peak
+/// stored energy (energy balance proposal EN-E5), when the model declared one. The peak, not
+/// `H(0)`, because a driven circuit commonly starts empty.
+fn report_energy_balance(sim: &rumoca_sim::SimResult) {
+    let column = |name: &str| sim.names.iter().position(|candidate| candidate == name);
+    let (Some(residual), Some(ledger)) = (column("energy_residual"), column("energy_ledger"))
+    else {
+        return;
+    };
+    let largest = |series: &[f64]| {
+        series
+            .iter()
+            .fold(0.0_f64, |most, value| most.max(value.abs()))
+    };
+    let worst = largest(&sim.data[residual]);
+    let peak = largest(&sim.data[ledger]);
+    eprintln!(
+        "Energy balance: max |H(t) - H(0) - integral(supply - dissipation)| = {worst:.3e} \
+         ({:.3e} of the peak stored energy {peak:.6e})",
+        worst / peak.max(f64::MIN_POSITIVE)
+    );
 }
 
 /// Check that a solver label names a solver this tree runs.

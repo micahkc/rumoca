@@ -31,3 +31,8 @@ equation
     + 0.5 * c * (s1.phi_rel ^ 2 + s2.phi_rel ^ 2 + s3.phi_rel ^ 2 + s4.phi_rel ^ 2 + s5.phi_rel ^ 2);
   annotation(experiment(StopTime = 100.0));
 end RotationalChain;
+
+model RotationalChainBalanced "RotationalChain with an Energy annotation (SPEC_0056)"
+  extends RotationalChain;
+  annotation(__rumoca(Energy(stored = H)));
+end RotationalChainBalanced;

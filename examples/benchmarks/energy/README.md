@@ -39,8 +39,11 @@ Solvers: `dp5` (`rk-like`) and `bdf` sweep `rtol = atol` over 1e-3…1e-10;
 per period with the Newton tolerance at 1e-10, sampled every whole number of
 steps so energy is read at step points, not from the interpolant.
 
-Results notes: `RESULTS_TASK1.md` (baseline), `RESULTS_TASK2.md` (fixed-step
-midpoint).
+`run_energy_balance.py` runs the `EnergyBench.Balanced.*` models, the annotated
+rotational chain, and `models/MslEnergyBalance.mo` (MSL examples) with the
+energy balance channel and writes `balance.csv`. Results notes:
+`RESULTS_TASK1.md` (baseline), `RESULTS_TASK2.md` (fixed-step midpoint),
+`RESULTS_TASK3.md` (energy balance channel).
 
 Each point is one `rumoca sim bench --batch` call: compile and prepare once,
 then time hot runs of the prepared component (best of five when a run takes

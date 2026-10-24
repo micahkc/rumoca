@@ -35,6 +35,14 @@ pub enum Rule {
     /// An actual argument must carry the rank its formal declares, or the
     /// call is vectorized and its result is not the shape the wrapper states.
     ActualShape,
+    /// `Energy(...)` takes named `stored`, `supply`, `dissipation` (energy balance proposal).
+    EnergyForm,
+    /// `Energy(...)` annotates a model or block only.
+    EnergyClass,
+    /// One `Energy(...)` per class annotation.
+    EnergyRepeated,
+    /// The energy expansion's generated names must not be declared.
+    EnergyNameCollision,
 }
 
 impl Rule {
@@ -51,6 +59,21 @@ impl Rule {
             Self::DifferentiableType => "JAC-R8",
             Self::DeclarationBinding => "JAC-R9",
             Self::ActualShape => "JAC-R10",
+            Self::EnergyForm => "EN-R1",
+            Self::EnergyClass => "EN-R2",
+            Self::EnergyRepeated => "EN-R3",
+            Self::EnergyNameCollision => "EN-R4",
+        }
+    }
+
+    /// The expansion whose boundary this rule states, as diagnostics name it.
+    pub fn surface(self) -> &'static str {
+        match self {
+            Self::EnergyForm
+            | Self::EnergyClass
+            | Self::EnergyRepeated
+            | Self::EnergyNameCollision => "energy",
+            _ => "jacobian",
         }
     }
 }
@@ -118,7 +141,8 @@ impl fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "jacobian refusal [{}] at {}: {}",
+            "{} refusal [{}] at {}: {}",
+            self.rule.surface(),
             self.rule.id(),
             self.site,
             self.detail

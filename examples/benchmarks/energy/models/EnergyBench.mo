@@ -102,4 +102,89 @@ package EnergyBench
     Lz = x * vy - y * vx;
     annotation(experiment(StopTime = 62.83185307179586));
   end Kepler;
+  package Balanced
+    "The models above with an Energy annotation (SPEC_0056), and a KCL sign-error control"
+    model Pendulum
+      extends EnergyBench.Pendulum;
+      annotation(__rumoca(Energy(stored = H)));
+    end Pendulum;
+
+    model DampedPendulum
+      extends EnergyBench.DampedPendulum;
+      annotation(__rumoca(Energy(stored = H, dissipation = b * w ^ 2)));
+    end DampedPendulum;
+
+    model StopPendulum "An elastic reversal keeps the energy"
+      extends EnergyBench.StopPendulum;
+      annotation(__rumoca(Energy(stored = H)));
+    end StopPendulum;
+
+    model LCLadder
+      extends EnergyBench.LCLadder;
+      annotation(__rumoca(Energy(stored = H)));
+    end LCLadder;
+
+    model DampedLCLadder
+      extends EnergyBench.DampedLCLadder;
+      annotation(__rumoca(Energy(stored = H, dissipation = R * sum(i[k] ^ 2 for k in 1:N))));
+    end DampedLCLadder;
+
+    model Kepler
+      extends EnergyBench.Kepler;
+      annotation(__rumoca(Energy(stored = H)));
+    end Kepler;
+
+    model LCLadderKCL
+      "Lossless LC ladder written node by node: inductor KVL and capacitor KCL per section"
+      parameter Real L = 1.0;
+      parameter Real C = 1.0;
+      Real i1(start = 0, fixed = true); Real i2(start = 0, fixed = true);
+      Real i3(start = 0, fixed = true); Real i4(start = 0, fixed = true);
+      Real v1(start = 1, fixed = true); Real v2(start = 0, fixed = true);
+      Real v3(start = 0, fixed = true); Real v4(start = 0, fixed = true);
+      Real iC1; Real iC2; Real iC3; Real iC4 "capacitor currents";
+    equation
+      L * der(i1) = -v1;
+      L * der(i2) = v1 - v2;
+      L * der(i3) = v2 - v3;
+      L * der(i4) = v3 - v4;
+      // KCL at each node: the current into the capacitor is what the inductors
+      // on either side leave behind.
+      iC1 = i1 - i2;
+      iC2 = i2 - i3;
+      iC3 = i3 - i4;
+      iC4 = i4;
+      C * der(v1) = iC1;
+      C * der(v2) = iC2;
+      C * der(v3) = iC3;
+      C * der(v4) = iC4;
+      annotation(__rumoca(Energy(
+        stored = 0.5 * L * (i1 ^ 2 + i2 ^ 2 + i3 ^ 2 + i4 ^ 2) + 0.5 * C * (v1 ^ 2 + v2 ^ 2 + v3 ^ 2 + v4 ^ 2))));
+    end LCLadderKCL;
+
+    model LCLadderKCLBug "LCLadderKCL with one KCL sign flipped (iC2 = i2 + i3)"
+      parameter Real L = 1.0;
+      parameter Real C = 1.0;
+      Real i1(start = 0, fixed = true); Real i2(start = 0, fixed = true);
+      Real i3(start = 0, fixed = true); Real i4(start = 0, fixed = true);
+      Real v1(start = 1, fixed = true); Real v2(start = 0, fixed = true);
+      Real v3(start = 0, fixed = true); Real v4(start = 0, fixed = true);
+      Real iC1; Real iC2; Real iC3; Real iC4 "capacitor currents";
+    equation
+      L * der(i1) = -v1;
+      L * der(i2) = v1 - v2;
+      L * der(i3) = v2 - v3;
+      L * der(i4) = v3 - v4;
+      iC1 = i1 - i2;
+      iC2 = i2 + i3;
+      iC3 = i3 - i4;
+      iC4 = i4;
+      C * der(v1) = iC1;
+      C * der(v2) = iC2;
+      C * der(v3) = iC3;
+      C * der(v4) = iC4;
+      annotation(__rumoca(Energy(
+        stored = 0.5 * L * (i1 ^ 2 + i2 ^ 2 + i3 ^ 2 + i4 ^ 2) + 0.5 * C * (v1 ^ 2 + v2 ^ 2 + v3 ^ 2 + v4 ^ 2))));
+    end LCLadderKCLBug;
+  end Balanced;
 end EnergyBench;
