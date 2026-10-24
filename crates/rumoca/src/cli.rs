@@ -60,7 +60,7 @@ use rumoca_compile::{
     compile::{Dae, FlatModel},
 };
 use rumoca_core::{Diagnostic as CommonDiagnostic, DiagnosticSeverity, SourceMap};
-use rumoca_sim::{SimOptions, SimSolverMode};
+use rumoca_sim::{FixedStepMethod, SimOptions, SimSolverMode};
 use rumoca_sim::{SimulationRequestSummary, SimulationRunMetrics};
 use rumoca_tool_lint::{LintLevel, LintMessage, LintOptions, PartialLintOptions};
 
@@ -485,6 +485,11 @@ pub struct SimCommandArgs {
     #[arg(long)]
     pub dt: Option<f64>,
 
+    /// Integration step of a fixed-step solver (implicit-midpoint, fixed-rk4);
+    /// overrides the model's `__rumoca(Solver(FixedStep = ...))`.
+    #[arg(long)]
+    pub fixed_step: Option<f64>,
+
     /// Absolute solver tolerance (overrides the model's `experiment(Tolerance=…)`
     /// and the backend default). Pair with --rtol to match a host's tolerance
     /// policy exactly (e.g. lunica's 1e-4 atol/rtol).
@@ -705,6 +710,13 @@ pub enum SimulateSolverMode {
     Bdf,
     #[value(name = "rk-like")]
     RkLike,
+    /// Fixed-step implicit midpoint (fixed-step integrator proposal); needs --fixed-step or
+    /// `__rumoca(Solver(FixedStep = ...))`.
+    #[value(name = "implicit-midpoint")]
+    ImplicitMidpoint,
+    /// Fixed-step classical RK4 (fixed-step integrator proposal); needs a fixed step likewise.
+    #[value(name = "fixed-rk4")]
+    FixedRk4,
 }
 
 impl From<SimulateSolverMode> for SimSolverMode {
@@ -713,6 +725,10 @@ impl From<SimulateSolverMode> for SimSolverMode {
             SimulateSolverMode::Auto => SimSolverMode::Auto,
             SimulateSolverMode::Bdf => SimSolverMode::Bdf,
             SimulateSolverMode::RkLike => SimSolverMode::RkLike,
+            SimulateSolverMode::ImplicitMidpoint => {
+                SimSolverMode::FixedStep(FixedStepMethod::ImplicitMidpoint)
+            }
+            SimulateSolverMode::FixedRk4 => SimSolverMode::FixedStep(FixedStepMethod::Rk4),
         }
     }
 }
@@ -723,6 +739,8 @@ impl SimulateSolverMode {
             SimulateSolverMode::Auto => "auto",
             SimulateSolverMode::Bdf => "bdf",
             SimulateSolverMode::RkLike => "rk-like",
+            SimulateSolverMode::ImplicitMidpoint => "implicit-midpoint",
+            SimulateSolverMode::FixedRk4 => "fixed-rk4",
         }
     }
 }
@@ -1094,6 +1112,7 @@ fn run_configured_simulation(args: SimCommandArgs) -> Result<()> {
             rtol: configured_sim_option(args.rtol, config.sim.rtol),
             solver_mode,
             solver_label: &solver_label,
+            fixed_step: args.fixed_step.or(result.rumoca_solver_fixed_step),
             output: args.output.as_deref().or(config.sim.output.as_deref()),
             workspace_root: workspace_root.as_deref(),
         });
@@ -1478,6 +1497,7 @@ fn run_direct_simulation(args: SimCommandArgs) -> Result<()> {
             args.atol,
             args.rtol,
         );
+        opts.fixed_step = args.fixed_step.or(result.rumoca_solver_fixed_step);
         opts.initial_inputs = args.initial_inputs.clone();
         return serve_stdio_session(result.dae.as_ref(), opts);
     }
@@ -1490,6 +1510,7 @@ fn run_direct_simulation(args: SimCommandArgs) -> Result<()> {
         rtol: args.rtol,
         solver_mode: solver.into(),
         solver_label: solver.as_label(),
+        fixed_step: args.fixed_step.or(result.rumoca_solver_fixed_step),
         output: args.output.as_deref(),
         workspace_root: workspace_root.as_deref(),
     })
@@ -1523,6 +1544,8 @@ fn simulate_solver_or_auto(
     Ok(match rumoca_core::canonical_solver_name(name)? {
         "rk-like" => SimulateSolverMode::RkLike,
         "bdf" => SimulateSolverMode::Bdf,
+        "implicit-midpoint" => SimulateSolverMode::ImplicitMidpoint,
+        "fixed-rk4" => SimulateSolverMode::FixedRk4,
         _ => SimulateSolverMode::Auto,
     })
 }
@@ -1822,6 +1845,7 @@ struct SimulationRun<'a> {
     rtol: Option<f64>,
     solver_mode: SimSolverMode,
     solver_label: &'a str,
+    fixed_step: Option<f64>,
     output: Option<&'a str>,
     workspace_root: Option<&'a Path>,
 }
@@ -1840,7 +1864,8 @@ fn run_simulation(run: SimulationRun<'_>) -> Result<()> {
     // Scenario configs carry the solver as free text, so this is where a name
     // this tree cannot run is reported rather than quietly replaced.
     validate_solver_label(run.solver_label)?;
-    let opts = direct_sim_options(run.window, run.dt, run.solver_mode, run.atol, run.rtol);
+    let mut opts = direct_sim_options(run.window, run.dt, run.solver_mode, run.atol, run.rtol);
+    opts.fixed_step = run.fixed_step;
 
     eprintln!("Simulating {} to t={}...", run.model, run.window.1);
     // On a non-finite-suggestive failure (e.g. a model divide-by-zero showing up

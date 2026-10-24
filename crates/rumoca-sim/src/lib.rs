@@ -24,21 +24,22 @@ pub use rumoca_eval_solve::{
 };
 use rumoca_ir_dae as dae;
 pub use rumoca_phase_solve::{fmi::finish_fmi_component, lower_solve_package, lower_solve_problem};
-pub use rumoca_solver::fmi_me::{MeEvaluationCounts, evaluation_counts, reset_evaluation_counts};
 pub use rumoca_solver::{
-    DataSeries, DiffsolMethod, HotpathStatsSnapshot, ObjectiveGradient, ProjectionFallback,
-    ProjectionFallbackCounts, ProjectionFallbackReport, ProjectionSite, RunningKind, RunningTerm,
-    RuntimeProgressSnapshot, RuntimeStopSchedule, RuntimeTraceContext, SimBackend,
-    SimExecutionEngine, SimExecutionPolicy, SimExecutionReceipt, SimNativeDecline,
+    DataSeries, DiffsolMethod, FixedStepMethod, HotpathStatsSnapshot, ObjectiveGradient,
+    ProjectionFallback, ProjectionFallbackCounts, ProjectionFallbackReport, ProjectionSite,
+    RunningKind, RunningTerm, RuntimeProgressSnapshot, RuntimeStopSchedule, RuntimeTraceContext,
+    SimBackend, SimExecutionEngine, SimExecutionPolicy, SimExecutionReceipt, SimNativeDecline,
     SimNativeRefusal, SimOptions, SimPacingMode, SimResult, SimSolverMode, SimVariableMeta,
     SimulationRequestSummary, SimulationRunMetrics, SolverDeadlineGuard, TerminalTerm,
     TimeoutBudget, TimeoutExceeded, TrajectoryObjective, build_simulation_metrics_value,
-    build_simulation_payload, is_solver_timeout_panic, panic_on_expired_solver_deadline,
-    projection_fallbacks, projection_fallbacks_value, reset_projection_fallbacks,
-    reset_step_counts, run_timeout_result, run_timeout_step, run_timeout_step_result,
-    runtime_progress_snapshot, shared_value_proof_failures, step_counts,
-    stop_time_reached_with_tol, time_advanced_with_tol, time_match_with_tol, trace_runtime_done,
-    trace_runtime_progress, trace_runtime_start, trace_runtime_step_fail, trace_runtime_timeout,
+    build_simulation_payload,
+    fmi_me::{MeEvaluationCounts, evaluation_counts, reset_evaluation_counts},
+    is_solver_timeout_panic, panic_on_expired_solver_deadline, projection_fallbacks,
+    projection_fallbacks_value, reset_projection_fallbacks, reset_step_counts, run_timeout_result,
+    run_timeout_step, run_timeout_step_result, runtime_progress_snapshot,
+    shared_value_proof_failures, step_counts, stop_time_reached_with_tol, time_advanced_with_tol,
+    time_match_with_tol, trace_runtime_done, trace_runtime_progress, trace_runtime_start,
+    trace_runtime_step_fail, trace_runtime_timeout,
 };
 
 macro_rules! scheduled_executor_items {
@@ -76,6 +77,8 @@ scheduled_executor_items! {
 
 #[cfg(feature = "solver-diffsol")]
 mod diffsol;
+#[cfg(feature = "solver-fixed")]
+mod fixed_step;
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "solver-rk45", feature = "solver-diffsol")
@@ -179,7 +182,11 @@ pub fn simulate_with_diagnostics(
     match opts.solver_mode {
         SimSolverMode::Auto => simulate_with_auto_diagnostics(dae_model, opts),
         SimSolverMode::RkLike => simulate_with_rk45_diagnostics(dae_model, opts),
-        SimSolverMode::Bdf => simulate_with_diffsol_diagnostics(dae_model, opts),
+        // A fixed-step method runs on the prepared batch host the diffsol
+        // path owns, which picks the plugin from the request.
+        SimSolverMode::Bdf | SimSolverMode::FixedStep(_) => {
+            simulate_with_diffsol_diagnostics(dae_model, opts)
+        }
     }
 }
 
@@ -207,7 +214,9 @@ pub fn simulate_fmi_component(
     match opts.solver_mode {
         SimSolverMode::Auto => simulate_artifact_auto(artifact, opts, execution_backend),
         SimSolverMode::RkLike => simulate_artifact_rk45(artifact, opts, execution_backend),
-        SimSolverMode::Bdf => simulate_artifact_diffsol(artifact, opts, execution_backend),
+        SimSolverMode::Bdf | SimSolverMode::FixedStep(_) => {
+            simulate_artifact_diffsol(artifact, opts, execution_backend)
+        }
     }
 }
 

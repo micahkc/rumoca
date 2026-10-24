@@ -41,9 +41,12 @@ from references import MODELS, Model  # noqa: E402
 REPO = HERE.parents[2]
 TOLERANCES = [10.0**-k for k in range(3, 11)]
 HORIZONS = {"short": 10, "long": 10_000}
-# Adaptive solvers sweep tolerance; fixed-step solvers (none exist yet) would
-# sweep a step size instead.
+# Adaptive solvers sweep tolerance; fixed-step solvers sweep steps per period
+# with their Newton tolerance held at FIXED_STEP_NEWTON_TOL.
 ADAPTIVE_SOLVERS = {"dp5": "rk-like", "bdf": "bdf"}
+FIXED_SOLVERS = {"midpoint": "implicit-midpoint", "rk4": "fixed-rk4"}
+STEPS_PER_PERIOD = [2**k for k in range(4, 13)]
+FIXED_STEP_NEWTON_TOL = 1e-10
 OUTPUT_POINTS = 2000
 
 SUMMARY_FIELDS = [
@@ -53,6 +56,7 @@ SUMMARY_FIELDS = [
     "t_end",
     "solver",
     "tol",
+    "steps_per_period",
     "status",
     "hot_seconds",
     "steps",
@@ -79,8 +83,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out", default=str(REPO / "target/energy-bench"))
     p.add_argument("--models", nargs="*", default=list(MODELS))
     p.add_argument("--horizons", nargs="*", default=list(HORIZONS))
-    p.add_argument("--solvers", nargs="*", default=list(ADAPTIVE_SOLVERS))
+    p.add_argument("--solvers", nargs="*", default=[*ADAPTIVE_SOLVERS, *FIXED_SOLVERS])
     p.add_argument("--tolerances", nargs="*", type=float, default=TOLERANCES)
+    p.add_argument("--steps-per-period", nargs="*", type=int, default=STEPS_PER_PERIOD)
     p.add_argument(
         "--max-wall",
         type=float,
@@ -102,7 +107,30 @@ def msl_root(path: str) -> str:
     return str(candidate)
 
 
-def bench_command(args, model: Model, solver: str, tol: float, t_end: float, traj: Path):
+def settings(args, solver: str) -> list[tuple[str, dict]]:
+    """A solver's sweep, coarse to fine: `(tag, setting)` pairs."""
+    if solver in FIXED_SOLVERS:
+        return [(f"n{n}", {"steps_per_period": n}) for n in sorted(args.steps_per_period)]
+    return [(f"{tol:.0e}", {"tol": tol}) for tol in sorted(args.tolerances, reverse=True)]
+
+
+def output_interval(model: Model, t_end: float, setting: dict) -> float:
+    """About OUTPUT_POINTS samples; for a fixed step, a whole number of steps,
+    so every sample is a step endpoint rather than an interpolated value."""
+    if "steps_per_period" not in setting:
+        return t_end / OUTPUT_POINTS
+    step = model.period / setting["steps_per_period"]
+    return step * max(1, round(t_end / OUTPUT_POINTS / step))
+
+
+def bench_command(args, model: Model, solver: str, setting: dict, t_end: float, traj: Path):
+    if solver in FIXED_SOLVERS:
+        step = model.period / setting["steps_per_period"]
+        method = [FIXED_SOLVERS[solver], "--fixed-step", repr(step)]
+        tol = FIXED_STEP_NEWTON_TOL
+    else:
+        method = [ADAPTIVE_SOLVERS[solver]]
+        tol = setting["tol"]
     cmd = [
         args.rumoca,
         "sim",
@@ -111,7 +139,7 @@ def bench_command(args, model: Model, solver: str, tol: float, t_end: float, tra
         "--model",
         model.name,
         "--solver",
-        ADAPTIVE_SOLVERS[solver],
+        *method,
         "--batch",
         "--rtol",
         repr(tol),
@@ -120,7 +148,7 @@ def bench_command(args, model: Model, solver: str, tol: float, t_end: float, tra
         "--t-end",
         repr(t_end),
         "--dt",
-        repr(t_end / OUTPUT_POINTS),
+        repr(output_interval(model, t_end, setting)),
         "--max-wall-seconds",
         repr(args.max_wall),
         "--trajectory",
@@ -143,7 +171,8 @@ def run_bench(cmd: list[str], budget: float) -> tuple[dict | None, str]:
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout).strip().splitlines()[-3:]
         reason = " | ".join(tail)
-        return None, "timeout" if "wall" in reason.lower() else f"failed: {reason}"
+        timed_out = "timeout after" in reason or "wall" in reason.lower()
+        return None, "timeout" if timed_out else f"failed: {reason}"
     report = json.loads(proc.stdout)
     if report["hot_best_seconds"] < 0.5:
         proc = subprocess.run(
@@ -216,20 +245,20 @@ def run_all(args) -> list[dict]:
             t_end = periods * model.period
             for solver in args.solvers:
                 timed_out = False
-                for tol in sorted(args.tolerances, reverse=True):
+                for label, setting in settings(args, solver):
                     row = {
                         "model": key,
                         "horizon": horizon,
                         "periods": periods,
                         "t_end": t_end,
                         "solver": solver,
-                        "tol": tol,
+                        **setting,
                     }
                     if timed_out:
                         row["status"] = "skipped"
                         rows.append(row)
                         continue
-                    tag = f"{key}_{horizon}_{solver}_{tol:.0e}"
+                    tag = f"{key}_{horizon}_{solver}_{label}"
                     saved = out / "rows" / f"{tag}.json"
                     if saved.exists() and not args.rerun:
                         row = json.loads(saved.read_text())
@@ -239,7 +268,7 @@ def run_all(args) -> list[dict]:
                     traj = out / "traj" / f"{tag}.csv"
                     started = time.time()
                     report, status = run_bench(
-                        bench_command(args, model, solver, tol, t_end, traj), args.max_wall
+                        bench_command(args, model, solver, setting, t_end, traj), args.max_wall
                     )
                     row["status"] = status
                     if report is not None:
@@ -254,7 +283,9 @@ def run_all(args) -> list[dict]:
                             compile_seconds=report["compile_seconds"],
                             prepare_seconds=report["prepare_seconds"],
                         )
-                        t, x = read_trajectory(traj, model.states, t_end / OUTPUT_POINTS)
+                        t, x = read_trajectory(
+                            traj, model.states, output_interval(model, t_end, setting)
+                        )
                         metrics = measure(model, t, x)
                         np.savetxt(
                             out / "energy" / f"{tag}.csv",
@@ -301,7 +332,12 @@ def plot(rows: list[dict], out: Path) -> None:
     plots = out / "plots"
     plots.mkdir(parents=True, exist_ok=True)
     ok = [r for r in rows if r["status"] == "ok"]
-    styles = {"dp5": ("tab:blue", "o"), "bdf": ("tab:orange", "s"), "midpoint": ("tab:green", "^")}
+    styles = {
+        "dp5": ("tab:blue", "o"),
+        "bdf": ("tab:orange", "s"),
+        "midpoint": ("tab:green", "^"),
+        "rk4": ("tab:red", "v"),
+    }
     for key in sorted({r["model"] for r in ok}):
         fig, axes = plt.subplots(2, 2, figsize=(11, 8), squeeze=False)
         for col, horizon in enumerate(HORIZONS):
@@ -327,16 +363,18 @@ def plot(rows: list[dict], out: Path) -> None:
         plt.close(fig)
 
         fig, axes = plt.subplots(1, 2, figsize=(11, 4), squeeze=False)
-        for col, tol in enumerate([1e-6, 1e-9]):
+        panels = [("tol 1e-6, 64 steps/period", "1e-06", "n64"), ("tol 1e-9, 512 steps/period", "1e-09", "n512")]
+        for col, (title, tol_tag, step_tag) in enumerate(panels):
             ax = axes[0][col]
             for solver in styles:
-                path = out / "energy" / f"{key}_long_{solver}_{tol:.0e}.csv"
+                label = step_tag if solver in FIXED_SOLVERS else tol_tag
+                path = out / "energy" / f"{key}_long_{solver}_{label}.csv"
                 if not path.exists():
                     continue
                 data = np.loadtxt(path, delimiter=",", skiprows=1)
                 color, _ = styles[solver]
                 ax.semilogy(data[1:, 0], np.abs(data[1:, 1]) + 1e-17, color=color, label=solver, lw=0.8)
-            ax.set_title(f"{key}: energy drift, long horizon, tol {tol:.0e}")
+            ax.set_title(f"{key}: energy drift, long horizon, {title}", fontsize=9)
             ax.set_xlabel("t")
             ax.set_ylabel("|H(t) - H(0)| / H(0)")
             ax.grid(True, which="both", alpha=0.3)

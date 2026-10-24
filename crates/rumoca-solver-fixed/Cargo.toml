@@ -1,0 +1,17 @@
+[package]
+name = "rumoca-solver-fixed"
+description = "Fixed-step implicit midpoint and RK4 simulation backends for Rumoca"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+# SPEC_0038 §Internal Solver Boundary: like rumoca-solver-rk45, this crate
+# implements only the FMI 3 ME numerical-plugin interface.
+rumoca-solver = { workspace = true }
+nalgebra = "0.34"
+
+[lints]
+workspace = true

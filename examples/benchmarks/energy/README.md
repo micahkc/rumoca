@@ -34,6 +34,14 @@ Needs `numpy`, `scipy`, `matplotlib`, and the MSL 4.1.0 under
 | `plots/error_vs_wall_<model>.png` | state error and energy drift against wall clock |
 | `plots/energy_drift_<model>.png` | energy drift against time, long horizon, tol 1e-6 and 1e-9 |
 
+Solvers: `dp5` (`rk-like`) and `bdf` sweep `rtol = atol` over 1e-3…1e-10;
+`midpoint` (`implicit-midpoint`) and `rk4` (`fixed-rk4`) sweep 16…4096 steps
+per period with the Newton tolerance at 1e-10, sampled every whole number of
+steps so energy is read at step points, not from the interpolant.
+
+Results notes: `RESULTS_TASK1.md` (baseline), `RESULTS_TASK2.md` (fixed-step
+midpoint).
+
 Each point is one `rumoca sim bench --batch` call: compile and prepare once,
 then time hot runs of the prepared component (best of five when a run takes
 under 0.5 s), so wall clock is integration plus the common FMI host, not

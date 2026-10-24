@@ -21,6 +21,9 @@ use crate::SimError;
 pub(crate) struct IntegratorFactory {
     pub(crate) method: &'static str,
     pub(crate) build: fn(MeNumericalSetup) -> Box<dyn MeIntegratorBackend + 'static>,
+    /// A fixed-step plugin takes `SimOptions::fixed_step` as its step hint and
+    /// is refused without one (fixed-step integrator proposal MID-S2).
+    pub(crate) fixed_step: bool,
 }
 
 pub(crate) struct BackendSimulationSession {
@@ -181,9 +184,25 @@ pub(crate) fn plugin_for_host(
         rumoca_solver::note_integrator("none (no continuous states)");
         return Ok(None);
     }
-    let setup = host.numerical_setup(Some(default_step_size(opts)))?;
+    let step = if integrator.fixed_step {
+        requested_fixed_step(opts, integrator.method)?
+    } else {
+        default_step_size(opts)
+    };
+    let setup = host.numerical_setup(Some(step))?;
     rumoca_solver::note_integrator(integrator.method);
     Ok(Some((integrator.build)(setup)))
+}
+
+fn requested_fixed_step(opts: &SimOptions, method: &'static str) -> Result<f64, SimError> {
+    opts.fixed_step
+        .filter(|step| step.is_finite() && *step > 0.0)
+        .ok_or_else(|| SimError::RuntimeContract {
+            reason: format!(
+                "{method} needs a positive fixed step: pass --fixed-step or annotate the model \
+                 with __rumoca(Solver(FixedStep = ...))"
+            ),
+        })
 }
 
 pub(crate) fn instance_config(

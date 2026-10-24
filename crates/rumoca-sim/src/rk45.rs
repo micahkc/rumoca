@@ -20,6 +20,7 @@ const RK45_INTEGRATOR: crate::me_backend::IntegratorFactory =
     crate::me_backend::IntegratorFactory {
         method: "rk45",
         build: rumoca_solver_rk45::model_exchange_integrator,
+        fixed_step: false,
     };
 
 pub fn simulate(

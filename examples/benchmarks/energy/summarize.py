@@ -14,6 +14,12 @@ def fmt(value: str, spec: str) -> str:
     return format(float(value), spec) if value not in ("", None) else "—"
 
 
+def setting(row: dict) -> str:
+    if row.get("steps_per_period"):
+        return f"{row['steps_per_period']}/period"
+    return f"{float(row['tol']):.0e}"
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("summary", nargs="?", default=str(REPO / "target/energy-bench/summary.csv"))
@@ -23,7 +29,7 @@ def main() -> None:
     solvers = list(dict.fromkeys(r["solver"] for r in rows))
     for horizon in ("short", "long"):
         print(f"\n### {horizon} horizon\n")
-        print("| model | solver | tol | status | wall [s] | steps | RHS | JVP | Newton setups | state err | energy drift | energy err vs ref |")
+        print("| model | solver | tol or steps | status | wall [s] | steps | RHS | JVP | Newton setups | state err | energy drift | energy err vs ref |")
         print("|---|---|---|---|---|---|---|---|---|---|---|---|")
         for model in models:
             for solver in solvers:
@@ -31,7 +37,7 @@ def main() -> None:
                     if (r["model"], r["solver"], r["horizon"]) != (model, solver, horizon):
                         continue
                     print(
-                        f"| {model} | {solver} | {float(r['tol']):.0e} | {r['status']} | "
+                        f"| {model} | {solver} | {setting(r)} | {r['status']} | "
                         f"{fmt(r['hot_seconds'], '.4g')} | {r['steps'] or '—'} | {r['rhs_evals'] or '—'} | "
                         f"{r['jvp_evals'] or '—'} | {r['newton_setups'] or '—'} | "
                         f"{fmt(r['state_err'], '.2e')} | {fmt(r['energy_drift'], '.2e')} | "

@@ -87,6 +87,7 @@ fn test_solver_diffsol_dag_boundary_no_flat_or_ast_dependency() {
         "rumoca-solver",
         "rumoca-solver-diffsol",
         "rumoca-solver-rk45",
+        "rumoca-solver-fixed",
     ] {
         let cargo_toml = workspace_root().join(format!("crates/{crate_name}/Cargo.toml"));
         let content = fs::read_to_string(&cargo_toml).expect("read sim Cargo.toml");
@@ -759,7 +760,11 @@ DAE-to-Solve lowering belong upstream in rumoca-phase-solve"
         "rumoca-solver-diffsol must not depend on rumoca-web"
     );
 
-    for crate_name in ["rumoca-solver-diffsol", "rumoca-solver-rk45"] {
+    for crate_name in [
+        "rumoca-solver-diffsol",
+        "rumoca-solver-rk45",
+        "rumoca-solver-fixed",
+    ] {
         let manifest = root.join(format!("crates/{crate_name}/Cargo.toml"));
         let manifest = fs::read_to_string(&manifest).expect("read concrete solver Cargo.toml");
         for banned in ["rumoca-ir-solve", "rumoca-eval-solve"] {

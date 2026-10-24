@@ -7,6 +7,29 @@ pub enum SimSolverMode {
     Auto,
     Bdf,
     RkLike,
+    /// A fixed-step method (fixed-step integrator proposal); its step is [`SimOptions::fixed_step`].
+    /// Selected only by its own name, never by `Auto`.
+    FixedStep(FixedStepMethod),
+}
+
+/// The fixed-step integrators (fixed-step integrator proposal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedStepMethod {
+    /// Implicit midpoint: symplectic, exact on quadratic invariants.
+    ImplicitMidpoint,
+    /// Classical RK4, the explicit baseline at equal step count.
+    Rk4,
+}
+
+impl FixedStepMethod {
+    /// The canonical solver name (`rumoca_core::SOLVER_NAMES`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ImplicitMidpoint => "implicit-midpoint",
+            Self::Rk4 => "fixed-rk4",
+        }
+    }
 }
 
 impl SimSolverMode {
@@ -20,6 +43,13 @@ impl SimSolverMode {
         }
 
         let normalized = lower.replace(['-', '_', ' '], "");
+        // Exact names only, and before the rk-like substring test, which would
+        // otherwise claim `implicit-midpoint` through "midpoint" (MID-S1).
+        for method in [FixedStepMethod::ImplicitMidpoint, FixedStepMethod::Rk4] {
+            if normalized == method.name().replace('-', "") {
+                return Self::FixedStep(method);
+            }
+        }
         // The ESDIRK34 / TR-BDF2 names are *implicit* tableaus, not the explicit
         // rk45 backend, so they land in `Bdf` here rather than `RkLike`.
         // `DiffsolMethod::from_external_name` reports that they are temporarily
@@ -262,6 +292,9 @@ pub struct SimOptions {
     pub scalarize: bool,
     pub max_wall_seconds: Option<f64>,
     pub solver_mode: SimSolverMode,
+    /// The step of a [`SimSolverMode::FixedStep`] method. Ignored by the
+    /// adaptive solvers; a fixed-step run without one is refused.
+    pub fixed_step: Option<f64>,
     /// Integrator to use on the diffsol (BDF-family) path. Ignored when
     /// `solver_mode` resolves to the explicit rk45 backend. BDF is the only
     /// remaining choice; the field is kept so the resolved integrator stays an
@@ -304,6 +337,7 @@ impl Default for SimOptions {
             scalarize: true,
             max_wall_seconds: None,
             solver_mode: SimSolverMode::Auto,
+            fixed_step: None,
             diffsol_method: DiffsolMethod::Bdf,
             pacing_mode: SimPacingMode::AsFastAsPossible,
             param_overrides: Vec::new(),
@@ -384,8 +418,8 @@ pub struct SimResult {
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffsolMethod, SimExecutionEngine, SimExecutionPolicy, SimExecutionReceipt,
-        SimNativeRefusal, SimOptions, SimPacingMode, SimSolverMode,
+        DiffsolMethod, FixedStepMethod, SimExecutionEngine, SimExecutionPolicy,
+        SimExecutionReceipt, SimNativeRefusal, SimOptions, SimPacingMode, SimSolverMode,
     };
 
     #[test]
@@ -456,6 +490,28 @@ mod tests {
             SimSolverMode::from_external_name("dopri5"),
             SimSolverMode::RkLike
         );
+    }
+
+    /// The fixed-step names resolve only exactly; the names that resolved
+    /// before keep their meaning (MID-S1).
+    #[test]
+    fn fixed_step_names_resolve_exactly_and_change_no_existing_name() {
+        for (name, method) in [
+            ("implicit-midpoint", FixedStepMethod::ImplicitMidpoint),
+            ("Implicit_Midpoint", FixedStepMethod::ImplicitMidpoint),
+            ("fixed-rk4", FixedStepMethod::Rk4),
+        ] {
+            assert_eq!(
+                SimSolverMode::from_external_name(name),
+                SimSolverMode::FixedStep(method)
+            );
+        }
+        for name in ["midpoint", "rk4", "rk-like", "explicit-euler"] {
+            assert_eq!(
+                SimSolverMode::from_external_name(name),
+                SimSolverMode::RkLike
+            );
+        }
     }
 
     #[test]

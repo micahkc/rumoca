@@ -18,7 +18,21 @@ use crate::simulation_session::SessionState;
 const BDF_INTEGRATOR: crate::me_backend::IntegratorFactory = crate::me_backend::IntegratorFactory {
     method: "bdf",
     build: rumoca_solver_diffsol::model_exchange_integrator,
+    fixed_step: false,
 };
+
+/// The integrator a prepared simulation runs: BDF, unless the request names a
+/// fixed-step method (fixed-step integrator proposal MID-S3: nothing selects one implicitly).
+fn integrator_for(
+    opts: &rumoca_solver::SimOptions,
+) -> Result<crate::me_backend::IntegratorFactory, SimError> {
+    match opts.solver_mode {
+        rumoca_solver::SimSolverMode::FixedStep(method) => {
+            PreparedIntegrator::FixedStep(method).checked_factory()
+        }
+        _ => Ok(BDF_INTEGRATOR),
+    }
+}
 use crate::solve_lowering::{
     SimulationDiagnosticError, apply_correlated_simulation_overrides, finish_runtime_fmi_artifact,
     lower_correlated_for_simulation_with_stage_timing_and_param_overrides, tunable_param_overrides,
@@ -169,7 +183,7 @@ impl PreparedSimulation {
         &self,
         integrator: PreparedIntegrator,
     ) -> Result<rumoca_solver::SimResult, SimError> {
-        simulate_prepared_with(self, integrator.factory())
+        simulate_prepared_with(self, integrator.checked_factory()?)
     }
 
     pub fn check_initialization(&self) -> Result<(), SimError> {
@@ -296,20 +310,29 @@ pub enum PreparedIntegrator {
     /// Adaptive Dormand-Prince 5(4).
     #[cfg(feature = "solver-rk45")]
     Rk45,
+    /// A fixed-step method; the step is the prepared options' `fixed_step`.
+    FixedStep(rumoca_solver::FixedStepMethod),
 }
 
 impl PreparedIntegrator {
-    fn factory(self) -> crate::me_backend::IntegratorFactory {
+    fn checked_factory(self) -> Result<crate::me_backend::IntegratorFactory, SimError> {
         match self {
-            Self::Bdf => BDF_INTEGRATOR,
+            Self::Bdf => Ok(BDF_INTEGRATOR),
             #[cfg(feature = "solver-rk45")]
-            Self::Rk45 => crate::rk45::integrator_factory(),
+            Self::Rk45 => Ok(crate::rk45::integrator_factory()),
+            #[cfg(feature = "solver-fixed")]
+            Self::FixedStep(method) => Ok(crate::fixed_step::integrator_factory(method)),
+            #[cfg(not(feature = "solver-fixed"))]
+            Self::FixedStep(method) => Err(SimError::UnsupportedSolverMode {
+                backend: "this build",
+                requested: rumoca_solver::SimSolverMode::FixedStep(method),
+            }),
         }
     }
 }
 
 fn simulate_prepared(prepared: &PreparedSimulation) -> Result<rumoca_solver::SimResult, SimError> {
-    simulate_prepared_with(prepared, BDF_INTEGRATOR)
+    simulate_prepared_with(prepared, integrator_for(&prepared.opts)?)
 }
 
 fn simulate_prepared_with(
@@ -350,7 +373,7 @@ fn check_prepared_component(prepared: &PreparedSimulation) -> Result<(), SimErro
     if host.is_terminated() {
         return Ok(());
     }
-    let plugin = plugin_for_host(&host, &prepared.opts, BDF_INTEGRATOR)?;
+    let plugin = plugin_for_host(&host, &prepared.opts, integrator_for(&prepared.opts)?)?;
     drop(host.into_session(plugin)?);
     Ok(())
 }
@@ -407,7 +430,8 @@ impl SimulationSession {
             &opts,
             execution_backend,
             "diffsol",
-            BDF_INTEGRATOR,
+            integrator_for(&opts)
+                .map_err(|err| SimulationDiagnosticError::Solver(err.to_string()))?,
         )
         .map_err(|err| SimulationDiagnosticError::Solver(err.to_string()))?;
         Ok(Self { inner })

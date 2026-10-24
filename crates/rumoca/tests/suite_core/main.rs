@@ -107,6 +107,7 @@ mod event_relation_cascade;
 mod extends_modified_constant_dimensions;
 mod final_parameter_modifiers;
 mod fixed_array_element_initialization;
+mod fixed_step_solvers;
 mod floating_star_index_reduction;
 mod fluid_function_data;
 #[cfg(target_os = "linux")]

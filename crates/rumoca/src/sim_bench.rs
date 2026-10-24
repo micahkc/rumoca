@@ -67,6 +67,11 @@ pub struct SimBenchArgs {
     #[arg(long, value_enum)]
     pub(crate) solver: Option<BenchSolverMode>,
 
+    /// Integration step of a fixed-step solver (implicit-midpoint, fixed-rk4);
+    /// overrides the model's `__rumoca(Solver(FixedStep = ...))`.
+    #[arg(long)]
+    pub(crate) fixed_step: Option<f64>,
+
     /// Time every solver through the prepared batch run `rumoca sim` uses, so
     /// solvers compared on one model differ only in the integrator. Without it
     /// the rk-like hot path steps a live session to each output time.
@@ -99,6 +104,10 @@ pub(crate) enum BenchSolverMode {
     Bdf,
     #[value(name = "rk-like")]
     RkLike,
+    #[value(name = "implicit-midpoint")]
+    ImplicitMidpoint,
+    #[value(name = "fixed-rk4")]
+    FixedRk4,
 }
 
 impl From<BenchSolverMode> for SimulateSolverMode {
@@ -107,6 +116,8 @@ impl From<BenchSolverMode> for SimulateSolverMode {
             BenchSolverMode::Auto => SimulateSolverMode::Auto,
             BenchSolverMode::Bdf => SimulateSolverMode::Bdf,
             BenchSolverMode::RkLike => SimulateSolverMode::RkLike,
+            BenchSolverMode::ImplicitMidpoint => SimulateSolverMode::ImplicitMidpoint,
+            BenchSolverMode::FixedRk4 => SimulateSolverMode::FixedRk4,
         }
     }
 }
@@ -246,6 +257,7 @@ pub(crate) fn run_sim_bench(args: SimBenchArgs) -> Result<()> {
         dt: bench.dt,
         solver_mode: bench.solver_mode,
         max_wall_seconds: args.max_wall_seconds,
+        fixed_step: args.fixed_step.or(result.rumoca_solver_fixed_step),
         ..SimOptions::default()
     };
     if let Some(atol) = bench.atol {
@@ -357,6 +369,7 @@ impl PreparedHotBench {
                 return Ok((Self::RkLike(Box::new(bench)), timings));
             }
             SimSolverMode::RkLike => PreparedIntegrator::Rk45,
+            SimSolverMode::FixedStep(method) => PreparedIntegrator::FixedStep(method),
             SimSolverMode::Auto | SimSolverMode::Bdf => PreparedIntegrator::Bdf,
         };
         rumoca_sim::build_simulation_with_stage_timing(dae, opts, ignore_build_stage)

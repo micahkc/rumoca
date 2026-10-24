@@ -189,7 +189,7 @@ pub fn msl_cache_dir_from_manifest(manifest_dir: &str) -> PathBuf {
 /// a surface that still offered one would be advertising a method the tree
 /// cannot deliver, and the caller would have no way to tell the difference
 /// until the run silently used another one.
-pub const SOLVER_NAMES: [&str; 3] = ["auto", "bdf", "rk-like"];
+pub const SOLVER_NAMES: [&str; 5] = ["auto", "bdf", "rk-like", "implicit-midpoint", "fixed-rk4"];
 
 /// A solver name that is not one this tree can run.
 ///
@@ -250,6 +250,8 @@ mod solver_name_tests {
             ("rk-like", "rk-like"),
             ("RK_Like", "rk-like"),
             ("rk like", "rk-like"),
+            ("implicit_midpoint", "implicit-midpoint"),
+            ("Fixed-RK4", "fixed-rk4"),
         ] {
             assert_eq!(canonical_solver_name(raw), Ok(canonical));
         }

@@ -4920,6 +4920,7 @@ dependencies = [
  "rumoca-phase-structural",
  "rumoca-solver",
  "rumoca-solver-diffsol",
+ "rumoca-solver-fixed",
  "rumoca-solver-rk45",
  "rumoca-transport-udp",
  "rumoca-transport-websocket",
@@ -4964,6 +4965,14 @@ dependencies = [
  "diffsol",
  "rumoca-solver",
  "self_cell",
+]
+
+[[package]]
+name = "rumoca-solver-fixed"
+version = "0.10.3"
+dependencies = [
+ "nalgebra",
+ "rumoca-solver",
 ]
 
 [[package]]
