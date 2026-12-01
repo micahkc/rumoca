@@ -17,12 +17,14 @@ with [`lean_dae`](../lean_dae/README.md) and with the same fail-closed feature s
 | `call(name, *args)` | evaluates one call site; the default `_call` runs `FUNCTIONS[name]` inline |
 | `equations(call=_call)` | rebuilds `EQUATIONS` with another call handler, e.g. one returning an opaque applied `sympy.Function(name)` so structure discovery can match on the call |
 | `EQUATIONS` | Lean `Equations`: entry `k` is conjunct `k`; a residual is `Eq(lhs, rhs)` (residual `a - b` → `Eq(a, b)`, otherwise `Eq(e, 0)`); a structured family is a list of `Eq`, one per binder value (row-major) |
-| `PARAMETERS`, `INPUTS`, `STATES`, `ALGEBRAICS` | per-variable records: `name`, `role`, `shape`, `symbol`, `binding` (SymPy, parameters only, as in Lean), `binding_values` (floats), `start` (SymPy, fixed states only, as in Lean), `start_values` (floats), `fixed`, `unit`, `description`, `vendor_annotations` |
+| `PARAMETERS`, `INPUTS`, `STATES`, `ALGEBRAICS` | per-variable records: `name`, `role`, `shape`, `scalar` (`real`, `integer`, `boolean`, `string`, `enumeration`), `symbol`, `binding` (SymPy, parameters only, as in Lean), `binding_values` (floats), `start` (SymPy, fixed states only, as in Lean), `start_values` (floats), `fixed`, `unit`, `description`, `vendor_annotations` |
 
 Conventions:
 
 - Arrays are column `Matrix`es (rank 1) or `Matrix` (rank 2) of real symbols named
   `x[1]`, `A[1,2]` (Modelica 1-based names; Python indexing is 0-based).
+- Parameters may be Integer or enumeration (integer symbols; an enumeration literal is its
+  1-based ordinal), Boolean or String (plain symbols; a String binding is a Python `str`).
 - Real literals are exact: `0.2` → `Rational("0.2")`, from the same decimal text Lean reads
   with `OfScientific`; integer literals are `Integer`.
 - Slices `v[a:s:b]` → `_slice(v, a-1, s, k)`, `fill` → `_fill`, `v.^n` → `_epow(v, n)`.

@@ -4648,6 +4648,9 @@ version = "0.10.1"
 dependencies = [
  "indexmap 2.14.0",
  "miette",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
  "rumoca-core",
  "rumoca-eval-ast",
  "rumoca-eval-flat",

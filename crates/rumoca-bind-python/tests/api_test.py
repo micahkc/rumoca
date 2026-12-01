@@ -564,6 +564,51 @@ def test_subscripted_lookup_falls_back_to_base() -> None:
     assert "x" in m.states
 
 
+FOR_REF = """
+model ForRef
+  parameter Integer order = 2;
+  Real r[order](each start = 0, each fixed = true);
+  Real y[order + 1];
+equation
+  for k in 1:order - 1 loop der(r[k]) = r[k + 1]; end for;
+  der(r[order]) = y[order + 1];
+  for k in 1:order loop y[k] = r[k]; end for;
+  y[order + 1] = 1;
+end ForRef;
+"""
+
+
+def test_flat_modelica_renders_for_families() -> None:
+    """A compact `for` family renders as its loop, not EC007 (regression)."""
+    flat = _loads(FOR_REF, model="ForRef").render("flat-modelica")
+    assert "for k in 1:1 loop" in flat and "end for;" in flat, flat
+    assert "der(r[order]) = y[(order + 1)];" in flat, flat
+
+
+def test_provenance_reports_class_and_exact_values() -> None:
+    src = """
+package L
+  block B
+    parameter Real limit;
+    parameter String id;
+  end B;
+end L;
+model P
+  parameter Real m = 2;
+  L.B b(limit = 0.12/m, id = "R-1");
+  Real x(start = 0, fixed = true);
+equation
+  der(x) = -x;
+end P;
+"""
+    m = _loads(src, model="P")
+    (b,) = [c for c in m.provenance() if c["path"] == "b"]
+    assert b["class_name"] == "L.B" and not b["modified_class"], b
+    values = {p["name"]: p["value"] for p in b["parameters"]}
+    assert values["limit"] == {"kind": "rational", "value": "3/50"}, values
+    assert values["id"] == {"kind": "string", "value": "R-1"}, values
+    assert m.to_dict("provenance") == m.provenance()
+
 def main() -> None:
     test_public_namespace_is_clean()
     test_no_removed_attributes()
@@ -587,6 +632,8 @@ def main() -> None:
     test_structure_blt()
     test_errors_teach_did_you_mean()
     test_subscripted_lookup_falls_back_to_base()
+    test_flat_modelica_renders_for_families()
+    test_provenance_reports_class_and_exact_values()
     print("api_test: OK")
 
 

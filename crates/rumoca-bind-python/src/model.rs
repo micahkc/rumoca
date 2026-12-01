@@ -404,6 +404,15 @@ impl Model {
             .map_err(|e| PyRuntimeStringError(format!("Failed to write {path}: {e}")))
     }
 
+    /// Class provenance of every class-typed component instance: a list of dicts
+    /// with `path`, `class_name`, `declared_class`, `class_file`, `top_package`,
+    /// `extends`, `redeclared`, `redeclare_modifiers`, `class_overrides`,
+    /// `modified_class`, `modifiers` and `parameters` (each with an exact `value`).
+    /// Same as `to_dict("provenance")`.
+    fn provenance(&self, py: Python<'_>) -> std::result::Result<PyObject, PyRuntimeStringError> {
+        self.to_dict(py, "provenance")
+    }
+
     /// Render a codegen target and return its single concatenated content string.
     /// Use [`Model::codegen`] for the per-file result.
     fn render(&self, target: &str) -> std::result::Result<String, PyRuntimeStringError> {
@@ -729,9 +738,10 @@ impl Model {
         match stage {
             "dae" => serde_json::to_value(&self.result.dae),
             "flat" => serde_json::to_value(&self.result.flat),
+            "provenance" => serde_json::to_value(&self.result.flat.component_provenance),
             other => {
                 return Err(PyRuntimeStringError(format!(
-                    "stage {other:?} is not yet available via to_dict/to_json (have: \"dae\", \"flat\"); \
+                    "stage {other:?} is not yet available via to_dict/to_json (have: \"dae\", \"flat\", \"provenance\"); \
                      use codegen()/render() for solve-stage targets"
                 )));
             }

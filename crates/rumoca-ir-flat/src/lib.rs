@@ -219,6 +219,99 @@ pub struct Model {
     /// Source `DefId`s remain declaration provenance. Concrete containment and
     /// aggregate-to-materialization proofs use `InstanceId` exclusively.
     pub instance_relations: InstanceRelationMap,
+    /// Class provenance of every class-typed component instance (models, blocks,
+    /// connectors, records): its instantiated class, where that class was
+    /// declared, whether extends/redeclare changed it, and its parameters with
+    /// exactly evaluated values. Descriptive metadata for consumers that accept
+    /// components by class (DynaCert's spec blocks); no phase reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub component_provenance: Vec<ComponentProvenance>,
+}
+
+/// Class provenance of one class-typed component instance (see
+/// [`Model::component_provenance`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ComponentProvenance {
+    /// Instance path, e.g. `plant.sub` or `d[2]`.
+    pub path: String,
+    /// Fully qualified class actually instantiated (after redeclarations).
+    pub class_name: Option<String>,
+    /// Fully qualified class named by the component declaration.
+    pub declared_class: Option<String>,
+    /// File the instantiated class was declared in.
+    pub class_file: Option<String>,
+    /// Top-level package of the instantiated class (`DynaCert` for `DynaCert.Assume.Interval`).
+    pub top_package: Option<String>,
+    /// Classes the instantiated class extends, transitively, fully qualified.
+    pub extends: Vec<String>,
+    /// The instantiated class differs from the declared class (the component was redeclared).
+    pub redeclared: bool,
+    /// The declaration's modifiers include a `redeclare`.
+    pub redeclare_modifiers: bool,
+    /// Replaceable classes inside the instance are selected differently from
+    /// their declarations (class redeclarations in effect).
+    pub class_overrides: bool,
+    /// `instance differs from its library class`: `redeclared`, `redeclare_modifiers`,
+    /// `class_overrides`, or the instantiated class extends another class.
+    pub modified_class: bool,
+    /// Modifiers written on the component declaration, in source order.
+    pub modifiers: Vec<ModifierProvenance>,
+    /// Effective parameters and constants that are direct members of the instance.
+    pub parameters: Vec<ParameterProvenance>,
+}
+
+/// One modifier argument of a component declaration, e.g. `bound = 0.03`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModifierProvenance {
+    /// Modified element (`bound`, `x.start`), empty when it has no name.
+    pub name: String,
+    /// The modifier's source text.
+    pub text: Option<String>,
+    pub each: bool,
+    pub is_final: bool,
+    pub redeclare: bool,
+}
+
+/// One effective parameter of an instance, with its exactly evaluated value.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ParameterProvenance {
+    /// Member name relative to the instance (`bound`).
+    pub name: String,
+    /// Flat variable name (`d[2].bound`).
+    pub flat_name: String,
+    /// The binding's source text, where the binding expression came from.
+    pub binding_text: Option<String>,
+    /// The binding evaluated exactly, when it is a constant over literals and other
+    /// parameters' bindings.
+    pub value: Option<ProvenanceValue>,
+}
+
+/// An exactly evaluated parameter value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProvenanceValue {
+    /// An exact rational `p/q` (or `p`) in lowest terms; decimal literals are read
+    /// from their shortest round-trip text.
+    Rational {
+        value: String,
+    },
+    Integer {
+        value: i64,
+    },
+    Boolean {
+        value: bool,
+    },
+    String {
+        value: String,
+    },
+    /// An enumeration literal: its qualified name and 1-based ordinal.
+    Enumeration {
+        value: String,
+        ordinal: i64,
+    },
+    Array {
+        elements: Vec<ProvenanceValue>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

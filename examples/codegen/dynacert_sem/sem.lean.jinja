@@ -1,0 +1,540 @@
+{#- dynacert-sem: the model as a `Dynacert.Sem.ODE n m k` over the `Dynacert.Sem.Expr` grammar.
+
+    * States, inputs and parameters are numbered in declaration order (`Expr.state i`,
+      `Expr.input j`, `Expr.param l`). Only Real scalars are numbered.
+    * A Real parameter whose value is a rational constant (its binding evaluated with
+      literals, `+ - * /`, unary minus, integer powers, other parameters' values and
+      non-Real parameters) gets an index, and its value is `paramValues l`, an exact `ℚ`
+      term (Lean reads the decimal literals exactly). A parameter without a binding takes
+      its start value (MLS §4.4.4). When its binding mentions other parameters (e.g.
+      `dxy = 0.12/m`), the binding is also given as `bind_<name> : Expr` over the
+      parameters (`paramBindings`), so a consumer that varies `m` can substitute it.
+      Only a parameter whose value is not rational (e.g. `sqrt(2)`) is *derived*: it gets
+      no index and is substituted as `par_<name> : Expr`.
+    * Non-Real parameters (Integer, Boolean, String, enumeration) get no index. They are
+      fixed at their bound values: an `if` whose conditions depend only on them is decided
+      here, and an Integer or enumeration parameter in a Real expression is its value.
+    * Algebraic variables are substituted: an equation `y = e` (or `e = y`) defines `y`,
+      `alg_<name> : Expr` is `e` with earlier definitions referenced by name, in dependency
+      order. A definition that cannot be expressed (an `if` on states, `abs`, a function
+      call, time) is omitted with a comment, unless a state derivative needs it.
+    * `der(x) = e` (or `e = der(x)`) gives `model.f i`. Any other equation (implicit, or an
+      algebraic loop) is rejected with `unsupported-feature:dynacert-sem-*`.
+    * `agrees` connects the deep model to the shallow lean-dae `Equations` of the same model
+      (rendered next to this file by the same target). -#}
+
+{%- set lean_keywords = ["at", "by", "do", "else", "end", "fun", "from", "have", "if", "in", "let", "match", "then", "show", "with", "where", "for", "theorem", "def", "structure", "namespace", "section", "open", "import", "instance", "class", "variable", "universe", "example", "abbrev", "deriving", "mut", "return", "try", "catch", "finally", "unless", "calc", "suffices", "obtain", "Type", "Prop", "Sort", "local", "private", "protected", "noncomputable", "partial", "unsafe", "macro", "syntax", "notation", "λ", "Π", "Σ", "∀", "∃"] -%}
+{%- macro ident(name) -%}
+{%- set s = name | string -%}
+{%- if s in lean_keywords or "." in s or "[" in s or "]" in s or "'" in s or " " in s or "$" in s or "(" in s or "," in s or "-" in s or s[:1] in ["0","1","2","3","4","5","6","7","8","9"] -%}«{{ s }}»
+{%- else -%}{{ s }}
+{%- endif -%}
+{%- endmacro -%}
+{%- macro lean_str(s) -%}"{{ s | string | replace("\\", "\\\\") | replace('"', '\\"') }}"{%- endmacro -%}
+
+{%- set ERR = "⟪ERR:" -%}
+{%- macro err(reason) -%}⟪ERR:{{ reason }}⟫{%- endmacro -%}
+{%- macro err_reason(text) -%}{{ ((text | split("⟪ERR:") | list)[1] | split("⟫") | list)[0] }}{%- endmacro -%}
+
+{%- macro scalar_of(id) -%}{{ dae.expressions[id].value_type.scalar }}{%- endmacro -%}
+{%- macro rank_of(id) -%}{{ dae.expressions[id].value_type.dimensions | length }}{%- endmacro -%}
+{%- macro var_scalar(v) -%}{{ dae.value_types[v.value_type_id].value_type.scalar }}{%- endmacro -%}
+{%- macro var_rank(v) -%}{{ dae.value_types[v.value_type_id].value_type.dimensions | length }}{%- endmacro -%}
+
+{#- ------------------------------------------------------------ numbering -#}
+{%- set ix = namespace(states=[], inputs=[], params=[], free=[], derived=[], algs=[], nonreal=[]) -%}
+{%- for v in dae.variables -%}
+{%- set vid = loop.index0 -%}
+{%- if v.role == "state" -%}{%- set ix.states = ix.states + [vid] -%}
+{%- elif v.role == "input" -%}{%- set ix.inputs = ix.inputs + [vid] -%}
+{%- elif v.role in ["parameter", "constant"] -%}
+{%- if var_scalar(v) == "real" -%}{%- set ix.params = ix.params + [vid] -%}{%- else -%}{%- set ix.nonreal = ix.nonreal + [vid] -%}{%- endif -%}
+{%- elif v.role in ["algebraic", "output"] -%}{%- set ix.algs = ix.algs + [vid] -%}
+{%- endif -%}
+{%- endfor -%}
+
+{%- macro index_in(list, vid) -%}{% for x in list %}{% if x == vid %}{{ loop.index0 }}{% endif %}{% endfor %}{%- endmacro -%}
+
+{#- -------------------------------------------------- static (non-Real) values -#}
+{#- `sval(id)`: the value of an expression over literals and non-Real parameters, as
+    "b1"/"b0" (Boolean), "n<k>" (Integer or enumeration ordinal), or "" when unknown. -#}
+{%- macro sval(id) -%}
+{%- set e = dae.expressions[id] -%}
+{%- set op = e.operation -%}
+{%- if op.kind == "literal" -%}
+  {%- if op.value.boolean is defined -%}{{ "b1" if op.value.boolean else "b0" }}
+  {%- elif op.value.integer is defined -%}n{{ op.value.integer }}
+  {%- elif op.value.enumeration is defined -%}n{{ op.value.enumeration }}
+  {%- endif -%}
+{%- elif op.kind == "coordinate" and op.coordinate.kind == "parameter" -%}
+  {%- set v = dae.variables[op.coordinate.id] -%}
+  {%- if var_scalar(v) in ["boolean", "integer", "enumeration"] and var_rank(v) == "0" and v.attributes.binding is not none -%}{{ sval(v.attributes.binding) }}{%- endif -%}
+{%- elif op.kind == "unary" and op.operator == "not" -%}
+  {%- set a = sval(op.operand) -%}{%- if a == "b1" -%}b0{%- elif a == "b0" -%}b1{%- endif -%}
+{%- elif op.kind == "unary" and op.operator == "negate" -%}
+  {%- set a = sval(op.operand) -%}{%- if a[:1] == "n" -%}n{{ 0 - (a[1:] | int) }}{%- endif -%}
+{%- elif op.kind == "binary" and op.operator in ["and", "or"] -%}
+  {%- set a = sval(op.lhs) -%}{%- set b = sval(op.rhs) -%}
+  {%- if op.operator == "and" -%}
+    {%- if a == "b0" or b == "b0" -%}b0{%- elif a == "b1" and b == "b1" -%}b1{%- endif -%}
+  {%- else -%}
+    {%- if a == "b1" or b == "b1" -%}b1{%- elif a == "b0" and b == "b0" -%}b0{%- endif -%}
+  {%- endif -%}
+{%- elif op.kind == "binary" and op.operator in ["equal", "not_equal", "less", "less_equal", "greater", "greater_equal"] -%}
+  {%- set a = sval(op.lhs) -%}{%- set b = sval(op.rhs) -%}
+  {%- if a != "" and b != "" and a[:1] == b[:1] -%}
+    {%- set x = a[1:] | int -%}{%- set y = b[1:] | int -%}
+    {%- set o = op.operator -%}
+    {%- set r = (o == "equal" and x == y) or (o == "not_equal" and x != y) or (o == "less" and x < y) or (o == "less_equal" and x <= y) or (o == "greater" and x > y) or (o == "greater_equal" and x >= y) -%}
+    {{ "b1" if r else "b0" }}
+  {%- endif -%}
+{%- elif op.kind == "binary" and op.operator in ["add", "subtract", "multiply"] -%}
+  {%- set a = sval(op.lhs) -%}{%- set b = sval(op.rhs) -%}
+  {%- if a[:1] == "n" and b[:1] == "n" -%}
+    {%- set x = a[1:] | int -%}{%- set y = b[1:] | int -%}
+    n{{ x + y if op.operator == "add" else (x - y if op.operator == "subtract" else x * y) }}
+  {%- endif -%}
+{%- elif op.kind == "conditional" -%}
+  {%- set c = chosen(op) -%}{%- if c != "" -%}{{ sval(c | int) }}{%- endif -%}
+{%- elif op.kind == "builtin" and op.builtin in ["no_event", "homotopy"] -%}{{ sval(op.arguments[0]) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- `chosen(op)`: the expression id an `if` selects when its conditions are static, else "" -#}
+{%- macro chosen(op) -%}
+{%- set st = namespace(done=false, out="") -%}
+{%- for ordinal in range(0, op.operands | length - 1, 2) -%}
+  {%- if not st.done -%}
+    {%- set c = sval(op.operands[ordinal]) -%}
+    {%- if c == "b1" -%}{%- set st.out = op.operands[ordinal + 1] | string -%}{%- set st.done = true -%}
+    {%- elif c != "b0" -%}{%- set st.out = "" -%}{%- set st.done = true -%}
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- if not st.done -%}{{ op.operands[op.operands | length - 1] }}{%- else -%}{{ st.out }}{%- endif -%}
+{%- endmacro -%}
+
+{#- ------------------------------------------------------- exact constants -#}
+{%- macro real_literal(value) -%}
+{%- set s = value | string -%}
+{%- if s | lower in ["inf", "-inf", "nan", "infinity", "-infinity"] -%}{{ err("non-finite literal") }}
+{%- else -%}{{ s }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro par_value_source(v) -%}
+{%- if v.attributes.binding is not none -%}{{ v.attributes.binding }}
+{%- elif v.attributes.start is not none -%}{{ v.attributes.start }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- `qterm(id)`: a `ℚ` term for a rational constant expression, else an error marker -#}
+{%- macro qterm(id) -%}
+{%- set e = dae.expressions[id] -%}
+{%- set op = e.operation -%}
+{%- if rank_of(id) != "0" -%}{{ err("array value") }}
+{%- elif op.kind == "literal" -%}
+  {%- if op.value.real is defined -%}({{ real_literal(op.value.real) }} : ℚ)
+  {%- elif op.value.integer is defined -%}({{ op.value.integer }} : ℚ)
+  {%- else -%}{{ err("non-numeric literal") }}
+  {%- endif -%}
+{%- elif op.kind == "coordinate" and op.coordinate.kind == "parameter" and var_scalar(dae.variables[op.coordinate.id]) in ["integer", "enumeration"] -%}
+  {%- set s = sval(id) -%}{%- if s[:1] == "n" -%}({{ s[1:] }} : ℚ){%- else -%}{{ err("Integer parameter without a constant value") }}{%- endif -%}
+{%- elif op.kind == "coordinate" and op.coordinate.kind == "parameter" and var_scalar(dae.variables[op.coordinate.id]) == "real" -%}
+  {%- set src = par_value_source(dae.variables[op.coordinate.id]) -%}
+  {%- if src == "" -%}(0 : ℚ){%- else -%}{{ qterm(src | int) }}{%- endif -%}
+{%- elif op.kind == "unary" and op.operator == "negate" -%}(-{{ qterm(op.operand) }})
+{%- elif op.kind == "unary" and op.operator == "plus" -%}{{ qterm(op.operand) }}
+{%- elif op.kind == "binary" and op.operator in ["add", "subtract", "multiply", "divide", "elementwise_add", "elementwise_subtract", "elementwise_multiply", "elementwise_divide"] -%}
+  {%- set sym = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "elementwise_add": "+", "elementwise_subtract": "-", "elementwise_multiply": "*", "elementwise_divide": "/"}[op.operator] -%}
+  ({{ qterm(op.lhs) }} {{ sym }} {{ qterm(op.rhs) }})
+{%- elif op.kind == "binary" and op.operator in ["power", "elementwise_power"] -%}
+  {%- set s = sval(op.rhs) -%}
+  {%- set r = dae.expressions[op.rhs].operation -%}
+  {%- if s[:1] == "n" -%}({{ qterm(op.lhs) }} ^ ({{ s[1:] }} : ℤ))
+  {%- elif r.kind == "literal" and r.value.real is defined and r.value.real == (r.value.real | int) -%}({{ qterm(op.lhs) }} ^ ({{ r.value.real | int }} : ℤ))
+  {%- else -%}{{ err("non-integer power") }}
+  {%- endif -%}
+{%- elif op.kind == "conditional" -%}
+  {%- set c = chosen(op) -%}{%- if c != "" -%}{{ qterm(c | int) }}{%- else -%}{{ err("if-expression") }}{%- endif -%}
+{%- elif op.kind == "builtin" and op.builtin in ["no_event", "homotopy"] -%}{{ qterm(op.arguments[0]) }}
+{%- elif op.kind == "builtin" and op.builtin == "smooth" -%}{{ qterm(op.arguments[1]) }}
+{%- else -%}{{ err("not a rational constant") }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- ------------------------------------------------- free / derived parameters -#}
+{%- for vid in ix.params -%}
+{%- set v = dae.variables[vid] -%}
+{%- set src = par_value_source(v) -%}
+{%- if var_rank(v) != "0" -%}{{ fail_at("unsupported-feature:dynacert-sem-array: array parameter `" ~ v.name ~ "` (only scalars are numbered)", v.declaration) }}{%- endif -%}
+{%- if src == "" -%}{%- set ix.free = ix.free + [vid] -%}
+{%- elif ERR in qterm(src | int) -%}{%- set ix.derived = ix.derived + [vid] -%}
+{%- else -%}{%- set ix.free = ix.free + [vid] -%}
+{%- endif -%}
+{%- endfor -%}
+
+{#- ------------------------------------------------------------- names -#}
+{%- macro node_name(prefix, name) -%}{{ ident(prefix ~ name) }}{%- endmacro -%}
+
+{#- --------------------------------------------------- the Expr renderer -#}
+{#- `sx(id)`: the `Expr` term of a scalar Real expression, or an error marker -#}
+{%- macro sx(id) -%}
+{%- set e = dae.expressions[id] -%}
+{%- set op = e.operation -%}
+{%- if rank_of(id) != "0" -%}{{ err("array-valued expression") }}
+{%- elif op.kind == "literal" -%}
+  {%- if op.value.real is defined -%}
+    {%- if op.value.real < 0 -%}(.const ({{ real_literal(op.value.real) }})){%- else -%}(.const {{ real_literal(op.value.real) }}){%- endif -%}
+  {%- elif op.value.integer is defined -%}
+    {%- if op.value.integer < 0 -%}(.const ({{ op.value.integer }})){%- else -%}(.const {{ op.value.integer }}){%- endif -%}
+  {%- else -%}{{ err("non-numeric literal in a Real expression") }}
+  {%- endif -%}
+{%- elif op.kind == "coordinate" -%}{{ sx_coordinate(op.coordinate) }}
+{%- elif op.kind == "unary" -%}
+  {%- if op.operator == "plus" -%}{{ sx(op.operand) }}
+  {%- elif op.operator == "negate" -%}(.neg {{ sx(op.operand) }})
+  {%- else -%}{{ err("unary " ~ op.operator) }}
+  {%- endif -%}
+{%- elif op.kind == "binary" -%}
+  {%- set o = op.operator -%}
+  {%- if o in ["add", "elementwise_add"] -%}(.add {{ sx(op.lhs) }} {{ sx(op.rhs) }})
+  {%- elif o in ["subtract", "elementwise_subtract"] -%}(.sub {{ sx(op.lhs) }} {{ sx(op.rhs) }})
+  {%- elif o in ["multiply", "elementwise_multiply"] -%}(.mul {{ sx(op.lhs) }} {{ sx(op.rhs) }})
+  {%- elif o in ["divide", "elementwise_divide"] -%}(.div {{ sx(op.lhs) }} {{ sx(op.rhs) }})
+  {%- elif o in ["power", "elementwise_power"] -%}{{ sx_power(op) }}
+  {%- else -%}{{ err("operator " ~ o) }}
+  {%- endif -%}
+{%- elif op.kind == "conditional" -%}
+  {%- set c = chosen(op) -%}
+  {%- if c != "" -%}{{ sx(c | int) }}{%- else -%}{{ err("if-expression on states, inputs or Real parameters (not in the Expr grammar)") }}{%- endif -%}
+{%- elif op.kind == "builtin" -%}
+  {%- set b = op.builtin -%}
+  {%- set a = op.arguments -%}
+  {%- if b in ["no_event", "homotopy"] -%}{{ sx(a[0]) }}
+  {%- elif b == "smooth" -%}{{ sx(a[1]) }}
+  {%- elif b in ["sqrt", "sin", "cos", "exp"] -%}(.{{ b }} {{ sx(a[0]) }})
+  {%- elif b == "tan" -%}(.div (.sin {{ sx(a[0]) }}) (.cos {{ sx(a[0]) }}))
+  {%- else -%}{{ err("builtin " ~ b ~ " (not in the Expr grammar)") }}
+  {%- endif -%}
+{%- elif op.kind == "call" -%}{{ err("function call " ~ dae.functions[op.function].name) }}
+{%- else -%}{{ err("expression " ~ op.kind) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro sx_power(op) -%}
+{%- set s = sval(op.rhs) -%}
+{%- set r = dae.expressions[op.rhs].operation -%}
+{%- if s[:1] == "n" and (s[1:] | int) >= 0 -%}(.pow {{ sx(op.lhs) }} {{ s[1:] }})
+{%- elif s[:1] == "n" -%}(.div (.const 1) (.pow {{ sx(op.lhs) }} {{ 0 - (s[1:] | int) }}))
+{%- elif r.kind == "literal" and r.value.real is defined and r.value.real == 0.5 -%}(.sqrt {{ sx(op.lhs) }})
+{%- elif r.kind == "literal" and r.value.real is defined and r.value.real >= 0 and r.value.real == (r.value.real | int) -%}(.pow {{ sx(op.lhs) }} {{ r.value.real | int }})
+{%- else -%}{{ err("power with a non-integer exponent") }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro sx_coordinate(c) -%}
+{%- if c.kind == "state" -%}(.state {{ index_in(ix.states, c.id) }})
+{%- elif c.kind == "input" -%}(.input {{ index_in(ix.inputs, c.id) }})
+{%- elif c.kind == "parameter" -%}
+  {%- set v = dae.variables[c.id] -%}
+  {%- if var_scalar(v) == "real" -%}
+    {%- if index_in(ix.free, c.id) != "" -%}(.param {{ index_in(ix.free, c.id) }}){%- else -%}{{ node_name("par_", v.name) }}{%- endif -%}
+  {%- else -%}
+    {%- set s = sval(dae.variables[c.id].attributes.binding) if v.attributes.binding is not none else "" -%}
+    {%- if s[:1] == "n" and (s[1:] | int) < 0 -%}(.const ({{ s[1:] }}))
+    {%- elif s[:1] == "n" -%}(.const {{ s[1:] }})
+    {%- else -%}{{ err("non-Real parameter " ~ v.name ~ " without a constant value") }}
+    {%- endif -%}
+  {%- endif -%}
+{%- elif c.kind == "algebraic" -%}{{ node_name("alg_", dae.variables[c.id].name) }}
+{%- elif c.kind == "derivative" -%}{{ err("derivative of " ~ dae.variables[c.id].name ~ " outside `der(x) = e`") }}
+{%- elif c.kind == "time" -%}{{ err("time (the Expr grammar is autonomous)") }}
+{%- else -%}{{ err("coordinate " ~ c.kind) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- `refs(id)`: the substituted nodes an expression references, as "a<vid>," / "p<vid>," -#}
+{%- macro refs(id) -%}
+{%- set op = dae.expressions[id].operation -%}
+{%- if op.kind == "coordinate" -%}
+  {%- set c = op.coordinate -%}
+  {%- if c.kind == "algebraic" -%}a{{ c.id }},
+  {%- elif c.kind == "parameter" and index_in(ix.derived, c.id) != "" -%}p{{ c.id }},
+  {%- endif -%}
+{%- elif op.kind == "binary" -%}{{ refs(op.lhs) }}{{ refs(op.rhs) }}
+{%- elif op.kind == "unary" -%}{{ refs(op.operand) }}
+{%- elif op.kind == "builtin" -%}{% for a in op.arguments %}{{ refs(a) }}{% endfor %}
+{%- elif op.kind == "conditional" -%}
+  {%- set c = chosen(op) -%}
+  {%- if c != "" -%}{{ refs(c | int) }}{%- else -%}{% for a in op.operands %}{{ refs(a) }}{% endfor %}{%- endif -%}
+{%- elif op.kind == "call" -%}{% for a in op.arguments %}{{ refs(a) }}{% endfor %}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro dep_list(id) -%}{{ refs(id) }}{%- endmacro -%}
+
+{#- --------------------------------------------------------- equations -#}
+{%- macro coord_of(id, kind) -%}
+{%- set op = dae.expressions[id].operation -%}
+{%- if op.kind == "coordinate" and op.coordinate.kind == kind and rank_of(id) == "0" -%}{{ op.coordinate.id }}{%- endif -%}
+{%- endmacro -%}
+
+{#- Classify every continuous equation: `der(x) = e` -> rhs of x; `y = e` -> def of y -#}
+{%- set eq = namespace(rhs={}, rhs_ids="", defs="", def_of={}) -%}
+{%- set cls = namespace(rhs=[], defs=[]) -%}
+{%- for owner in dae.systems.continuous.owners -%}
+{%- if owner.kind != "residual" -%}{{ fail_at("unsupported-feature:dynacert-sem-array: equation family (`for` loop or array equation); only scalar equations are supported", owner.provenance) }}{%- endif -%}
+{%- set r = dae.expressions[owner.residual].operation -%}
+{%- if not (r.kind == "binary" and r.operator in ["subtract", "elementwise_subtract"]) -%}{{ fail_at("unsupported-feature:dynacert-sem-implicit-equation: the equation is not of the form `der(x) = e` or `y = e`", owner.provenance) }}{%- endif -%}
+{%- set ld = coord_of(r.lhs, "derivative") -%}{%- set rd = coord_of(r.rhs, "derivative") -%}
+{%- set la = coord_of(r.lhs, "algebraic") -%}{%- set ra = coord_of(r.rhs, "algebraic") -%}
+{%- if ld != "" and ("," ~ ld ~ ",") not in eq.rhs_ids -%}
+  {%- set eq.rhs_ids = eq.rhs_ids ~ "," ~ ld ~ "," -%}{%- set cls.rhs = cls.rhs + [[ld | int, r.rhs]] -%}
+{%- elif rd != "" and ("," ~ rd ~ ",") not in eq.rhs_ids -%}
+  {%- set eq.rhs_ids = eq.rhs_ids ~ "," ~ rd ~ "," -%}{%- set cls.rhs = cls.rhs + [[rd | int, r.lhs]] -%}
+{%- elif la != "" and ("," ~ la ~ ",") not in eq.defs -%}
+  {%- set eq.defs = eq.defs ~ "," ~ la ~ "," -%}{%- set cls.defs = cls.defs + [[la | int, r.rhs]] -%}
+{%- elif ra != "" and ("," ~ ra ~ ",") not in eq.defs -%}
+  {%- set eq.defs = eq.defs ~ "," ~ ra ~ "," -%}{%- set cls.defs = cls.defs + [[ra | int, r.lhs]] -%}
+{%- else -%}{{ fail_at("unsupported-feature:dynacert-sem-implicit-equation: the equation is not of the form `der(x) = e` or `y = e` with `x` a state and `y` an algebraic variable not defined by an earlier equation", owner.provenance) }}
+{%- endif -%}
+{%- endfor -%}
+{%- for sid in ix.states -%}
+{%- if ("," ~ sid ~ ",") not in eq.rhs_ids -%}{{ fail_at("unsupported-feature:dynacert-sem-implicit-equation: no equation `der(" ~ dae.variables[sid].name ~ ") = e`", dae.variables[sid].declaration) }}{%- endif -%}
+{%- endfor -%}
+
+{#- ------------------------------------------------ substituted definitions -#}
+{#- nodes: [key, kind, vid, body expression id, rendered body, deps] -#}
+{%- set nd = namespace(all=[]) -%}
+{%- for vid in ix.derived -%}
+{%- set v = dae.variables[vid] -%}
+{%- set src = par_value_source(v) | int -%}
+{%- set nd.all = nd.all + [["p" ~ vid, "par", vid, src, sx(src), (dep_list(src) | split(",") | reject("equalto", "") | list)]] -%}
+{%- endfor -%}
+{%- for d in cls.defs -%}
+{%- set nd.all = nd.all + [["a" ~ d[0], "alg", d[0], d[1], sx(d[1]), (dep_list(d[1]) | split(",") | reject("equalto", "") | list)]] -%}
+{%- endfor -%}
+
+{#- needed: the closure of the right-hand sides' references -#}
+{%- set need = namespace(keys=",") -%}
+{%- for r in cls.rhs -%}{%- for k in dep_list(r[1]) | split(",") | reject("equalto", "") -%}{%- set need.keys = need.keys ~ k ~ "," -%}{%- endfor -%}{%- endfor -%}
+{%- for _ in nd.all -%}
+{%- for n in nd.all if ("," ~ n[0] ~ ",") in need.keys -%}{%- for k in n[5] if ("," ~ k ~ ",") not in need.keys -%}{%- set need.keys = need.keys ~ k ~ "," -%}{%- endfor -%}{%- endfor -%}
+{%- endfor -%}
+
+{#- topological order over the expressible nodes -#}
+{%- set topo = namespace(done=",", order=[]) -%}
+{%- for _ in range(nd.all | length + 1) -%}
+{%- for n in nd.all if ("," ~ n[0] ~ ",") not in topo.done and ERR not in n[4] -%}
+{%- set ok = namespace(v=true) -%}
+{%- for k in n[5] if ("," ~ k ~ ",") not in topo.done -%}{%- set ok.v = false -%}{%- endfor -%}
+{%- if ok.v -%}{%- set topo.done = topo.done ~ n[0] ~ "," -%}{%- set topo.order = topo.order + [n] -%}{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- for n in nd.all if ("," ~ n[0] ~ ",") in need.keys and ("," ~ n[0] ~ ",") not in topo.done -%}
+{%- set v = dae.variables[n[2]] -%}
+{%- if ERR in n[4] -%}{{ fail_at("unsupported-feature:dynacert-sem-expression: `" ~ v.name ~ "` is needed by a state derivative but its definition is not expressible: " ~ err_reason(n[4]), v.declaration) }}
+{%- else -%}{{ fail_at("unsupported-feature:dynacert-sem-algebraic-loop: `" ~ v.name ~ "` is needed by a state derivative but depends (possibly through an algebraic loop) on a definition that is not expressible", v.declaration) }}
+{%- endif -%}
+{%- endfor -%}
+{%- set rhs_text = namespace(items=[]) -%}
+{%- for sid in ix.states -%}
+{%- for r in cls.rhs if r[0] == sid -%}
+{%- set t = sx(r[1]) -%}
+{%- if ERR in t -%}{{ fail_at("unsupported-feature:dynacert-sem-expression: der(" ~ dae.variables[sid].name ~ "): " ~ err_reason(t), dae.variables[sid].declaration) }}{%- endif -%}
+{%- set rhs_text.items = rhs_text.items + [t] -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- set omitted = namespace(algs=[]) -%}
+{%- for n in nd.all if n[1] == "alg" and ("," ~ n[0] ~ ",") not in topo.done -%}{%- set omitted.algs = omitted.algs + [n] -%}{%- endfor -%}
+
+{%- macro fin_vec(items, ty) -%}{% if items | length == 0 %}(fun i => i.elim0){% else %}![{% for t in items %}{{ t }}{{ ", " if not loop.last else "" }}{% endfor %}]{% endif %}{%- endmacro -%}
+
+{%- set n = model_name | sanitize -%}
+{%- set N = ix.states | length -%}{%- set M = ix.inputs | length -%}{%- set K = ix.free | length -%}
+/-
+Generated by Rumoca (`dynacert-sem` target) - the deep embedding of `{{ model_name }}`
+as a `Dynacert.Sem.ODE {{ N }} {{ M }} {{ K }}` over `Dynacert.Sem.Expr`.
+
+* `stateNames`, `inputNames`, `paramNames` : Modelica names in index order
+  (`Expr.state i`, `Expr.input j`, `Expr.param l`).
+* `paramValues l`   : the exact value of parameter `l` (its binding, evaluated in ℚ).
+* `bind_<name>`     : the binding of a parameter that mentions other parameters
+                      (`paramBindings` lists them by index).
+* `par_<name>`      : a derived parameter (its value is not rational, e.g. `sqrt(2)`).
+* `alg_<name>`      : an algebraic variable after substitution, in dependency order.
+* `model`           : the ODE `ẋ = f(p, x, w)`.
+* `start`, `fixed`  : the start values of the states and their `fixed` flags.
+* `agrees`          : the deep model satisfies the shallow `{{ n }}.Equations`;
+  `paramValues_bound`, `start_initial` : the values satisfy `Params.Bound`, `Initial`.
+-/
+import Dynacert.Sem.Model
+import {{ n }}
+
+set_option linter.unusedVariables false
+set_option linter.style.longLine false
+set_option linter.unusedSimpArgs false
+set_option linter.unnecessarySeqFocus false
+set_option linter.unusedTactic false
+set_option linter.unreachableTactic false
+
+namespace {{ n }}.Sem
+
+open Dynacert.Sem
+
+/-- Modelica names of the states, in index order (`Expr.state i`). -/
+def stateNames : List String := [{% for vid in ix.states %}{{ lean_str(dae.variables[vid].name) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+
+/-- Modelica names of the inputs, in index order (`Expr.input j`). -/
+def inputNames : List String := [{% for vid in ix.inputs %}{{ lean_str(dae.variables[vid].name) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+
+/-- Modelica names of the parameters, in index order (`Expr.param l`). -/
+def paramNames : List String := [{% for vid in ix.free %}{{ lean_str(dae.variables[vid].name) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+
+/-- Modelica names of the derived parameters (`par_<name>`), in dependency order. -/
+def derivedParamNames : List String := [{% for nd_ in topo.order if nd_[1] == "par" %}{{ lean_str(dae.variables[nd_[2]].name) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+
+/-- Modelica names of the substituted algebraic variables (`alg_<name>`), in dependency order. -/
+def algNames : List String := [{% for nd_ in topo.order if nd_[1] == "alg" %}{{ lean_str(dae.variables[nd_[2]].name) }}{{ ", " if not loop.last else "" }}{% endfor %}]
+
+{%- set pv = namespace(items=[], binds=[]) -%}
+{%- for vid in ix.free -%}
+{%- set src = par_value_source(dae.variables[vid]) -%}
+{%- if src == "" -%}{%- set pv.items = pv.items + ["0"] -%}{%- else -%}{%- set pv.items = pv.items + [qterm(src | int)] -%}
+{%- set b = sx(src | int) -%}
+{%- if ERR not in b and ("(.param " in b or "par_" in b) -%}{%- set pv.binds = pv.binds + [[loop.index0, vid, b]] -%}{%- endif -%}
+{%- endif -%}
+{%- endfor %}
+/-- The values of the parameters (their Modelica bindings, evaluated exactly). -/
+def paramValues : Fin {{ K }} → ℚ := {{ fin_vec(pv.items, "ℚ") }}
+{%- for b in pv.binds %}
+{%- set v = dae.variables[b[1]] %}
+
+/-- The binding of parameter {{ b[0] }} `{{ v.name }}`{% if v.attributes.description is not none %} ({{ v.attributes.description }}){% endif %}
+over the other parameters; `paramValues {{ b[0] }}` is its value. -/
+def {{ node_name("bind_", v.name) }} : Expr :=
+  {{ b[2] }}
+{%- endfor %}
+
+/-- The parameters whose bindings mention other parameters: `(l, binding of l)`. -/
+def paramBindings : List (ℕ × Expr) := [{% for b in pv.binds %}({{ b[0] }}, {{ node_name("bind_", dae.variables[b[1]].name) }}){{ ", " if not loop.last else "" }}{% endfor %}]
+{%- for nd_ in topo.order %}
+{%- set v = dae.variables[nd_[2]] %}
+
+/-- {% if nd_[1] == "par" %}Derived parameter{% else %}Algebraic variable{% endif %} `{{ v.name }}`{% if v.attributes.description is not none %}: {{ v.attributes.description }}{% endif %}. -/
+def {{ node_name("par_" if nd_[1] == "par" else "alg_", v.name) }} : Expr :=
+  {{ nd_[4] }}
+{%- endfor %}
+{%- for nd_ in omitted.algs %}
+
+-- `{{ dae.variables[nd_[2]].name }}` is not substituted: {{ err_reason(nd_[4]) if ERR in nd_[4] else "it depends on a definition that is not expressible" }}
+{%- endfor %}
+
+/-- `{{ model_name }}` as an ODE `ẋ = f(p, x, w)`. -/
+def model : ODE {{ N }} {{ M }} {{ K }} where
+  f := {{ fin_vec(rhs_text.items, "Expr") }}
+{%- set st = namespace(items=[], fixed=[]) -%}
+{%- for vid in ix.states -%}
+{%- set v = dae.variables[vid] -%}
+{%- set s = sx(v.attributes.start) if v.attributes.start is not none else "(.const 0)" -%}
+{%- if ERR in s -%}{{ fail_at("unsupported-feature:dynacert-sem-expression: start value of " ~ v.name ~ ": " ~ err_reason(s), v.declaration) }}{%- endif -%}
+{%- set st.items = st.items + [s] -%}
+{%- set st.fixed = st.fixed + ["true" if v.attributes.fixed == true else "false"] -%}
+{%- endfor %}
+
+/-- The start values of the states (`0` when none is given), over the parameters. -/
+def start : Fin {{ N }} → Expr := {{ fin_vec(st.items, "Expr") }}
+
+/-- Which start values are `fixed = true` (the initial conditions of the model). -/
+def fixed : Fin {{ N }} → Bool := {{ fin_vec(st.fixed, "Bool") }}
+
+/-! ## Agreement with the shallow lean-dae model `{{ n }}` -/
+
+/-- The shallow parameters at deep parameters `p`: free parameters by index, derived ones
+by substitution, non-Real ones at their bound values. -/
+noncomputable def toParams (p : Fin {{ K }} → ℝ) : {{ n }}.Params := {
+{%- set tp = namespace(items=[]) -%}
+{%- for v in dae.variables -%}
+{%- set vid = loop.index0 -%}
+{%- if v.role in ["parameter", "constant"] -%}
+{%- if index_in(ix.free, vid) != "" -%}{%- set tp.items = tp.items + [ident(v.name) ~ " := get p " ~ index_in(ix.free, vid)] -%}
+{%- elif index_in(ix.derived, vid) != "" -%}{%- set tp.items = tp.items + [ident(v.name) ~ " := " ~ node_name("par_", v.name) ~ ".eval p (0 : Fin " ~ N ~ " → ℝ) (0 : Fin " ~ M ~ " → ℝ)"] -%}
+{%- else -%}
+{%- set b = v.attributes.binding -%}
+{%- set sc = var_scalar(v) -%}
+{%- set s = sval(b) if b is not none else "" -%}
+{%- if sc == "string" and b is not none and dae.expressions[b].operation.kind == "literal" -%}{%- set tp.items = tp.items + [ident(v.name) ~ " := " ~ lean_str(dae.expressions[b].operation.value.string)] -%}
+{%- elif sc == "boolean" and s != "" -%}{%- set tp.items = tp.items + [ident(v.name) ~ " := " ~ ("true" if s == "b1" else "false")] -%}
+{%- elif sc in ["integer", "enumeration"] and s != "" -%}{%- set tp.items = tp.items + [ident(v.name) ~ " := " ~ (("(" ~ s[1:] ~ ")") if (s[1:] | int) < 0 else s[1:])] -%}
+{%- else -%}{%- set tp.items = tp.items + [ident(v.name) ~ " := default"] -%}
+{%- endif -%}
+{%- endif -%}
+{%- endif -%}
+{%- endfor %}
+{%- for t in tp.items %}
+  {{ t }}{{ "," if not loop.last else "" }}
+{%- endfor %} }
+
+/-- The shallow inputs at deep inputs `w`. -/
+noncomputable def toInputs (w : Fin {{ M }} → ℝ) : {{ n }}.Inputs := {
+{%- for vid in ix.inputs %}
+  {{ ident(dae.variables[vid].name) }} := get w {{ loop.index0 }}{{ "," if not loop.last else "" }}
+{%- endfor %} }
+
+/-- The shallow states at deep states `x`. -/
+noncomputable def toStates (x : Fin {{ N }} → ℝ) : {{ n }}.States := {
+{%- for vid in ix.states %}
+  {{ ident(dae.variables[vid].name) }} := get x {{ loop.index0 }}{{ "," if not loop.last else "" }}
+{%- endfor %} }
+{%- if omitted.algs | length == 0 %}
+
+/-- The shallow state derivatives: the deep right-hand sides. -/
+noncomputable def toDerivatives (p : Fin {{ K }} → ℝ) (x : Fin {{ N }} → ℝ) (w : Fin {{ M }} → ℝ) :
+    {{ n }}.States := {
+{%- for vid in ix.states %}
+  {{ ident(dae.variables[vid].name) }} := (model.f {{ loop.index0 }}).eval p x w{{ "," if not loop.last else "" }}
+{%- endfor %} }
+
+/-- The shallow algebraic variables: their substituted definitions. -/
+noncomputable def toAlgebraics (p : Fin {{ K }} → ℝ) (x : Fin {{ N }} → ℝ) (w : Fin {{ M }} → ℝ) :
+    {{ n }}.Algebraics := {
+{%- for vid in ix.algs %}
+  {{ ident(dae.variables[vid].name) }} := {{ node_name("alg_", dae.variables[vid].name) }}.eval p x w{{ "," if not loop.last else "" }}
+{%- endfor %} }
+
+theorem toDerivatives_eq (p : Fin {{ K }} → ℝ) (x : Fin {{ N }} → ℝ) (w : Fin {{ M }} → ℝ) :
+    toStates (model.rhs p x w) = toDerivatives p x w := rfl
+
+/-- The deep model satisfies the shallow equations of `{{ n }}`, with the algebraic
+variables at their substituted definitions and `dx` the deep right-hand side. -/
+theorem agrees (t : ℝ) (p : Fin {{ K }} → ℝ) (x : Fin {{ N }} → ℝ) (w : Fin {{ M }} → ℝ) :
+    {{ n }}.Equations t (toParams p) (toInputs w) (toStates x) (toStates (model.rhs p x w))
+      (toAlgebraics p x w) := by
+  rw [toDerivatives_eq]
+  simp only [{{ n }}.Equations, toParams, toInputs, toStates, toDerivatives, toAlgebraics, model,
+    {%- for nd_ in topo.order %} {{ node_name("par_" if nd_[1] == "par" else "alg_", dae.variables[nd_[2]].name) }},{% endfor %}
+    Matrix.cons_val_zero, Matrix.cons_val_succ, Matrix.cons_val, Expr.eval,
+    Nat.cast_ofNat, Nat.cast_one, Nat.cast_zero, Int.cast_ofNat, Int.cast_one, Int.cast_zero,
+    Int.cast_neg, eq_self_iff_true, Bool.true_eq_false, Bool.false_eq_true, ↓reduceIte]
+  and_intros <;> first | with_reducible rfl | (push_cast; ring) | norm_num
+{%- else %}
+
+-- No agreement lemma: the algebraic variables above that are not substituted have no deep
+-- definition, so the shallow `Algebraics` cannot be built from the deep model.
+{%- endif %}
+
+
+/-- The parameter values satisfy the shallow parameter bindings (`{{ n }}.Params.Bound`). -/
+theorem paramValues_bound : {{ n }}.Params.Bound (toParams fun l => (paramValues l : ℝ)) := by
+  simp only [{{ n }}.Params.Bound, toParams] <;>
+    norm_num [Dynacert.Sem.get, paramValues, Expr.eval{% for nd_ in topo.order if nd_[1] == "par" %}, {{ node_name("par_", dae.variables[nd_[2]].name) }}{% endfor %}]
+
+/-- The start values satisfy the shallow initial conditions (`{{ n }}.Initial`), at every
+parameter value. -/
+theorem start_initial (p : Fin {{ K }} → ℝ) :
+    {{ n }}.Initial (toParams p) (toStates fun i => (start i).eval p (0 : Fin {{ N }} → ℝ) (0 : Fin {{ M }} → ℝ)) := by
+  simp only [{{ n }}.Initial, toParams, toStates] <;>
+    norm_num [Dynacert.Sem.get, start, Expr.eval{% for nd_ in topo.order if nd_[1] == "par" %}, {{ node_name("par_", dae.variables[nd_[2]].name) }}{% endfor %}]
+
+end {{ n }}.Sem

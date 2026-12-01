@@ -225,7 +225,7 @@ fn emit_flat_json_exposes_structured_equation_families() {
 }
 
 #[test]
-fn flat_modelica_fails_closed_for_non_materialized_structured_families() {
+fn flat_modelica_prints_non_materialized_structured_families_as_loops() {
     let (_dir, file) = named_fixture_file(
         "NonMaterializedStructuredFixture",
         NON_MATERIALIZED_STRUCTURED_FIXTURE,
@@ -235,23 +235,63 @@ fn flat_modelica_fails_closed_for_non_materialized_structured_families() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
-        !output.status.success(),
-        "non-materialized Flat families must not render placeholder equations:\n{stdout}"
+        output.status.success(),
+        "the family renders as a loop:\n{stderr}"
     );
     assert!(
-        stderr.contains("scalar equation view is unavailable")
-            && stderr.contains("structured family"),
-        "the rejection must identify the unsupported scalar view:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("rumoca::codegen::EC007"),
-        "the rejection must carry its stable diagnostic code so a caller can match on \
-         the refusal rather than on prose:\n{stderr}"
+        stdout.contains("for i in 1:6 loop") && stdout.contains("end for;"),
+        "the family is printed as its source loop:\n{stdout}"
     );
     assert!(
         !stdout.contains("= 0.0"),
-        "failed Flat export must not publish cheapened equation bodies:\n{stdout}"
+        "Flat export must not publish cheapened placeholder bodies:\n{stdout}"
     );
+}
+
+/// A chain of `for` families next to scalar rows (DynaCert's `Reference`
+/// integrator chain): every family prints as its loop, in source order, and
+/// the rows between them stay scalar. Regression: this branch rejected the
+/// model with EC007 ("scalar equation view is unavailable").
+const FOR_REF_FIXTURE: &str = "\
+model ForRef
+  parameter Integer order = 2;
+  Real r[order](each start = 0, each fixed = true);
+  Real y[order + 1];
+equation
+  for k in 1:order - 1 loop der(r[k]) = r[k + 1]; end for;
+  der(r[order]) = y[order + 1];
+  for k in 1:order loop y[k] = r[k]; end for;
+  y[order + 1] = 1;
+end ForRef;
+";
+
+#[test]
+fn flat_modelica_prints_for_families_between_scalar_rows() {
+    let (_dir, file) = named_fixture_file("ForRef", FOR_REF_FIXTURE);
+    let output = compile_emit(&file, "flat-mo");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "ForRef must render:\n{stderr}");
+    let equations = stdout
+        .split_once("equation")
+        .map(|(_, body)| body)
+        .unwrap_or_else(|| panic!("no equation section:\n{stdout}"));
+    // the state-derivative family stays compact and prints as a loop; the
+    // algebraic one is materialized and prints as scalar rows
+    assert_eq!(equations.matches("end for;").count(), 1, "{stdout}");
+    for expected in [
+        "for k in 1:1 loop",
+        "der(r[k]) = r[(k + 1)];",
+        "der(r[order]) = y[(order + 1)];",
+        "y[2] = r[2];",
+        "y[(order + 1)] = 1;",
+    ] {
+        assert!(
+            equations.contains(expected),
+            "missing {expected}:\n{stdout}"
+        );
+    }
+    assert!(!equations.contains("= 0.0"), "{stdout}");
 }
 
 /// The Flat JSON dump is the self-describing sibling of the export above: it

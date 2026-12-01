@@ -21,6 +21,9 @@ indexmap = { workspace = true }
 rustc-hash = { workspace = true }
 thiserror = { workspace = true }
 miette = { workspace = true }
+num-bigint = "0.4"
+num-rational = { version = "0.4", default-features = false, features = ["num-bigint", "std"] }
+num-traits = "0.2"
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]

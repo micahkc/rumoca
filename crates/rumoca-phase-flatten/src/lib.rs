@@ -50,6 +50,7 @@ mod param_variability;
 mod path_utils;
 mod pipeline;
 mod postprocess;
+mod provenance;
 pub mod qualify;
 pub(crate) mod record_constant_arrays;
 #[cfg(test)]
@@ -413,6 +414,7 @@ pub fn flatten_ref_with_options(
     })?;
 
     reject_nonuniform_parameter_fixed(&flat)?;
+    flat.component_provenance = provenance::collect(tree, overlay, &flat);
 
     Ok(flat)
 }

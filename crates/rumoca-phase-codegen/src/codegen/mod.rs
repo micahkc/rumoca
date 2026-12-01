@@ -20,6 +20,7 @@ mod dae_backend;
 mod dae_diagnostics;
 mod discrete_render_view;
 mod expr_config;
+mod flat_family_loops;
 mod fmi_c_assertions;
 #[cfg(test)]
 mod fmi_projection_tests;
@@ -159,7 +160,16 @@ fn render_with_input_context(
             render_solve_context(tmpl, problem, artifacts, name)?
         }
         (CodegenInput::Flat(flat_model), name) => {
-            require_materialized_flat_equation_view(flat_model)?;
+            // Only a template that reads the model can read a placeholder row,
+            // and one that reads the loop-aware rows prints each unmaterialized
+            // `for` family as a loop instead of its rows.
+            let reads = tmpl.undeclared_variables(false);
+            if reads.contains("flat") || reads.contains("ir") {
+                require_materialized_flat_equation_view(
+                    flat_model,
+                    reads.contains(flat_family_loops::CONTEXT_KEY),
+                )?;
+            }
             render_flat_context(tmpl, flat_model, name)?
         }
         (CodegenInput::Ast(ast_tree), name) => render_ast_context(tmpl, ast_tree, name)?,
@@ -185,7 +195,10 @@ fn render_with_input_context(
     Ok(rendered)
 }
 
-fn require_materialized_flat_equation_view(flat_model: &flat::Model) -> Result<(), CodegenError> {
+fn require_materialized_flat_equation_view(
+    flat_model: &flat::Model,
+    prints_loops: bool,
+) -> Result<(), CodegenError> {
     for (partition, families) in [
         (
             "regular equations",
@@ -196,10 +209,10 @@ fn require_materialized_flat_equation_view(flat_model: &flat::Model) -> Result<(
             flat_model.initial_structured_equations.as_slice(),
         ),
     ] {
-        if let Some(family) = families
-            .iter()
-            .find(|family| !family.interiors_materialized)
-        {
+        if let Some(family) = families.iter().find(|family| {
+            let printed_as_loop = prints_loops && flat_family_loops::printable(family);
+            !family.interiors_materialized && !printed_as_loop
+        }) {
             return Err(CodegenError::NonMaterializedStructuredFamily {
                 partition,
                 origin: family.origin.to_string(),
@@ -461,17 +474,20 @@ fn render_flat_context(
     model_name: Option<&str>,
 ) -> RenderResult {
     let flat_value = Value::from_serialize(flat_model);
+    let equation_rows = Value::from_serialize(flat_family_loops::context_value(flat_model));
     match model_name {
         Some(name) => tmpl.render(minijinja::context! {
             flat => flat_value.clone(),
             ir => flat_value,
             ir_kind => "flat",
+            flat_equation_rows => equation_rows,
             model_name => name,
         }),
         None => tmpl.render(minijinja::context! {
             flat => flat_value.clone(),
             ir => flat_value,
             ir_kind => "flat",
+            flat_equation_rows => equation_rows,
         }),
     }
 }

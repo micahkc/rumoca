@@ -57,8 +57,13 @@ LEAN_PATH=$LP lean Rumoca/Prelude.lean -o olean/Rumoca/Prelude.olean
 LEAN_PATH=$LP:olean lean Model.lean -o olean/Model.olean
 ```
 
+Parameters may be Integer, Boolean, String or enumeration: they are `ℤ`, `Bool`, `String`
+and `ℕ` (the 1-based ordinal of the literal) fields of `Params`. Integer and enumeration
+parameters are read as reals where an equation or binding uses them (`(p.n : ℝ)`), and a
+Boolean binding is stated as `(p.b = true ↔ …)`.
+
 Fails closed (render-time `unsupported-feature:lean-dae-*`) on: events/when,
-discrete/Integer/Boolean variables, initial equations, slices with non-literal bounds or on
+discrete/Integer/Boolean variables (other than parameters), initial equations, slices with non-literal bounds or on
 matrices, array-valued builtins other than transpose/cross/skew/sum/zeros/identity/fill, matrix
 concatenation `[a, b; c, d]` (write `{{a, b}, {c, d}}`), and the function forms listed above.
 

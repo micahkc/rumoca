@@ -402,13 +402,17 @@ pub enum EmitTarget {
     DaeJson,
     #[value(name = "solve-json")]
     SolveJson,
+    /// Class provenance of every class-typed component instance (the flat
+    /// model's `component_provenance`), as JSON.
+    #[value(name = "provenance-json")]
+    ProvenanceJson,
 }
 
 impl EmitTarget {
     fn phase(self) -> CompilePhase {
         match self {
             Self::AstJson => CompilePhase::Ast,
-            Self::FlatMo | Self::FlatJson => CompilePhase::Flat,
+            Self::FlatMo | Self::FlatJson | Self::ProvenanceJson => CompilePhase::Flat,
             Self::DaeMo | Self::DaeJson => CompilePhase::Dae,
             Self::SolveJson => CompilePhase::Solve,
         }
@@ -417,7 +421,7 @@ impl EmitTarget {
     fn is_json(self) -> bool {
         matches!(
             self,
-            Self::AstJson | Self::FlatJson | Self::DaeJson | Self::SolveJson
+            Self::AstJson | Self::FlatJson | Self::DaeJson | Self::SolveJson | Self::ProvenanceJson
         )
     }
 }
@@ -1084,6 +1088,13 @@ fn run_compile(args: CompileArgs) -> Result<()> {
             emit.phase(),
             args.diagnostics.verbose,
         )?;
+        if emit == EmitTarget::ProvenanceJson {
+            let EarlyIrArtifact::Flat(flat) = &artifact else {
+                bail!("provenance-json needs the flat model");
+            };
+            let rendered = serde_json::to_string_pretty(&flat.component_provenance)?;
+            return write_ir_dump(&rendered, CompilePhase::Flat, true, args.output);
+        }
         return run_early_ir_dump(&artifact, &model, emit.is_json(), args.output);
     }
 

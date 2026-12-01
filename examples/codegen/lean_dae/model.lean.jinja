@@ -19,6 +19,32 @@
 {%- endif -%}
 {%- endmacro -%}
 
+{#- Parameters may also be Integer (`ℤ`), Boolean (`Bool`), String (`String`) or an
+    enumeration (`ℕ`, the 1-based ordinal of the literal). Integer and enumeration
+    parameters are read as reals (`(p.n : ℝ)`) wherever an equation or binding uses them. -#}
+{%- macro param_type(type_id, provenance) -%}
+{%- set ty = dae.value_types[type_id].value_type -%}
+{%- set base = {"real": "ℝ", "integer": "ℤ", "boolean": "Bool", "string": "String", "enumeration": "ℕ"}[ty.scalar] | default("") -%}
+{%- if base == "" -%}{{ fail_at("unsupported-feature:lean-dae-scalar:" ~ ty.scalar, provenance) }}
+{%- elif ty.dimensions | length == 0 -%}{{ base }}
+{%- elif ty.dimensions | length == 1 -%}Fin {{ ty.dimensions[0] }} → {{ base }}
+{%- elif ty.dimensions | length == 2 -%}Matrix (Fin {{ ty.dimensions[0] }}) (Fin {{ ty.dimensions[1] }}) {{ base }}
+{%- else -%}{{ fail_at("unsupported-feature:lean-dae-rank:" ~ (ty.dimensions | length), provenance) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- `p.n` as a real: Integer and enumeration parameters are cast, others are as declared -#}
+{%- macro param_ref(v) -%}
+{%- set ty = dae.value_types[v.value_type_id].value_type -%}
+{%- if ty.scalar in ["integer", "enumeration"] -%}
+{%- if ty.dimensions | length == 0 -%}(p.{{ ident(v.name) }} : ℝ)
+{%- elif ty.dimensions | length == 1 -%}(fun ι => (p.{{ ident(v.name) }} ι : ℝ))
+{%- else -%}(Matrix.of fun ι κ => (p.{{ ident(v.name) }} ι κ : ℝ))
+{%- endif -%}
+{%- else -%}p.{{ ident(v.name) }}
+{%- endif -%}
+{%- endmacro -%}
+
 {%- macro group_of(role) -%}
 {%- if role in ["parameter", "constant"] -%}p
 {%- elif role == "input" -%}u
@@ -27,6 +53,8 @@
 {%- else -%}?
 {%- endif -%}
 {%- endmacro -%}
+
+{%- macro lean_str(s) -%}"{{ s | string | replace("\\", "\\\\") | replace('"', '\\"') }}"{%- endmacro -%}
 
 {#- ---------------------------------------------------------- expressions -#}
 {#- Rendering is precedence-aware: `expr(id, ctx)` parenthesizes only when the
@@ -44,7 +72,7 @@
 {%- set v = dae.variables[c.id] -%}
 {%- set g = group_of(v.role) -%}
 {%- if g == "?" -%}{{ fail_at("unsupported-feature:lean-dae-role:" ~ v.role, provenance) }}{%- endif -%}
-{{ g }}.{{ ident(v.name) }}
+{%- if g == "p" -%}{{ param_ref(v) }}{%- else -%}{{ g }}.{{ ident(v.name) }}{%- endif -%}
 {%- elif c.kind == "derivative" -%}dx.{{ ident(dae.variables[c.id].name) }}
 {%- elif c.kind == "time" -%}t
 {%- elif c.kind == "function_parameter" -%}{{ ident(dae.functions[c.function].parameters[c.ordinal].name) }}
@@ -232,7 +260,9 @@ Rumoca.at2 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
 {%- if op.kind == "literal" -%}
   {%- if op.value.real is defined -%}{{ op.value.real }}
   {%- elif op.value.integer is defined -%}{{ op.value.integer }}
-  {%- elif op.value.boolean is defined -%}{{ "True" if op.value.boolean else "False" }}
+  {%- elif op.value.boolean is defined -%}{{ "true" if op.value.boolean else "false" }}
+  {%- elif op.value.enumeration is defined -%}{{ op.value.enumeration }}
+  {%- elif op.value.string is defined -%}{{ lean_str(op.value.string) }}
   {%- else -%}{{ fail_at("unsupported-feature:lean-dae-literal", e.provenance) }}
   {%- endif -%}
 {%- elif op.kind == "coordinate" -%}{{ coordinate(op.coordinate, e.provenance) }}
@@ -303,8 +333,6 @@ Rumoca.at2 {{ expr(op.base, 1024) }} {{ expr(op.subscripts[0].expression, 1024) 
 {%- endif -%}
 {%- endmacro -%}
 
-{%- macro lean_str(s) -%}"{{ s | string | replace("\\", "\\\\") | replace('"', '\\"') }}"{%- endmacro -%}
-
 {%- macro names_def(name, doc, roles) -%}
 /-- {{ doc }} -/
 def {{ name }} : List String := [{% for v in dae.variables if v.role in roles %}{{ lean_str(v.name) }}{{ ", " if not loop.last else "" }}{% endfor %}]
@@ -320,7 +348,7 @@ structure {{ name }} where
 {%- if v.attributes.description is not none or v.attributes.unit is not none %}
   /-- {% if v.attributes.description is not none %}{{ v.attributes.description }}{% endif %}{% if v.attributes.unit is not none %} [{{ v.attributes.unit }}]{% endif %} -/
 {%- endif %}
-  {{ ident(v.name) }} : {{ lean_type(v.value_type_id, v.declaration) }}
+  {{ ident(v.name) }} : {% if v.role in ["parameter", "constant"] %}{{ param_type(v.value_type_id, v.declaration) }}{% else %}{{ lean_type(v.value_type_id, v.declaration) }}{% endif %}
 {%- endfor %}
 {%- endmacro -%}
 
@@ -524,7 +552,12 @@ open Matrix
 def Params.Bound (p : Params) : Prop :=
 {%- set ns = namespace(any=false) %}
 {%- for v in dae.variables if v.role in ["parameter", "constant"] and v.attributes.binding is not none %}
-  {{ "" if not ns.any else "∧ " }}{{ assign_prop("p." ~ ident(v.name), dae.value_types[v.value_type_id].value_type.dimensions | length, v.attributes.binding) }}
+{%- set pty = dae.value_types[v.value_type_id].value_type %}
+{%- if pty.scalar == "boolean" and pty.dimensions | length == 0 %}
+  {{ "" if not ns.any else "∧ " }}(p.{{ ident(v.name) }} = true ↔ {{ expr(v.attributes.binding, 0) }})
+{%- else %}
+  {{ "" if not ns.any else "∧ " }}{{ assign_prop(param_ref(v), pty.dimensions | length, v.attributes.binding) }}
+{%- endif %}
 {%- set ns.any = true %}
 {%- endfor %}
 {%- if not ns.any %}

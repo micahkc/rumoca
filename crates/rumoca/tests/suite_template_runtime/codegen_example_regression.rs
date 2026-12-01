@@ -546,7 +546,7 @@ end Bouncing;
         .model("Bouncing")
         .compile_str(source, "Bouncing.mo")
         .expect("compile event model");
-    for target_dir in ["lean_dae", "sympy_dae"] {
+    for target_dir in ["lean_dae", "sympy_dae", "dynacert_sem"] {
         let root = examples_template_root().join(target_dir);
         let target = rumoca_compile::codegen::targets::TargetBundle::load(
             root.to_str().expect("example target path should be utf8"),
@@ -565,4 +565,220 @@ end Bouncing;
             "{target_dir}: {error:#}"
         );
     }
+}
+
+/// Integer, Boolean, String and enumeration parameters are typed fields of
+/// `Params` (lean-dae) and symbols (sympy-dae), never a render error.
+const NON_REAL_PARAMETERS: &str = r#"
+model NonRealParams
+  type E = enumeration(A, B, C);
+  parameter String id = "x-1";
+  parameter String unusedId = "never referenced";
+  parameter Integer n = 2;
+  parameter Boolean useD = true;
+  parameter E e = E.B;
+  parameter Real c = if useD then 0.5 else 0;
+  parameter Real k = n * 1.5;
+  Real x(start = 1, fixed = true);
+  Real v(start = 0, fixed = true);
+equation
+  der(x) = v;
+  der(v) = -x - c*v + (if e == E.B then 1 else 0);
+end NonRealParams;
+"#;
+
+fn compile_source(source: &str, model_name: &str) -> rumoca::CompilationResult {
+    Compiler::new()
+        .model(model_name)
+        .compile_str(source, &format!("{model_name}.mo"))
+        .unwrap_or_else(|err| panic!("compile {model_name}: {err}"))
+}
+
+#[test]
+fn symbolic_example_targets_accept_non_real_parameters() {
+    let result = compile_source(NON_REAL_PARAMETERS, "NonRealParams");
+    let files = render_example_target(&result.dae, "lean_dae", "NonRealParams");
+    let model = rendered_file(&files, "NonRealParams.lean");
+    for expected in [
+        "  id : String",
+        "  unusedId : String",
+        "  n : ℤ",
+        "  useD : Bool",
+        "  e : ℕ",
+        "  p.id = \"x-1\"",
+        "  ∧ (p.n : ℝ) = 2",
+        "  ∧ (p.useD = true ↔ true)",
+        "  ∧ (p.e : ℝ) = 2",
+        "  ∧ p.c = (if p.useD then 0.5 else 0)",
+        "  ∧ p.k = (p.n : ℝ) * 1.5",
+        "(if (p.e : ℝ) = 2 then 1 else 0)",
+    ] {
+        assert!(
+            model.contains(expected),
+            "missing {expected:?} in:\n{model}"
+        );
+    }
+    let files = render_example_target(&result.dae, "sympy_dae", "NonRealParams");
+    let module = rendered_file(&files, "NonRealParams.py");
+    for expected in [
+        "\"id\": Symbol(\"id\")",
+        "\"n\": Symbol(\"n\", integer=True)",
+        "\"e\": Symbol(\"e\", integer=True)",
+        "\"id\": \"x-1\",",
+        "\"scalar\": \"string\",",
+        "Eq(P[\"e\"], Integer(2))",
+    ] {
+        assert!(
+            module.contains(expected),
+            "missing {expected:?} in:\n{module}"
+        );
+    }
+}
+
+#[test]
+fn dynacert_sem_example_target_substitutes_algebraics() {
+    let result = compile_example_model("lean_dae/examples/ClosedLoop.mo", "ClosedLoop");
+    let files = render_example_target(&result.dae, "dynacert_sem", "ClosedLoop");
+    // the shallow model the agreement lemma refers to is rendered alongside
+    assert!(rendered_file(&files, "ClosedLoop.lean").contains("def Equations"));
+    let sem = rendered_file(&files, "ClosedLoop/Sem.lean");
+    for expected in [
+        "import Dynacert.Sem.Model",
+        "import ClosedLoop",
+        "def stateNames : List String := [\"x\", \"v\"]",
+        "def inputNames : List String := [\"x_ref\", \"v_ref\", \"u_ff\", \"d\"]",
+        "def paramNames : List String := [\"m\", \"c\", \"k\", \"kp\", \"kd\"]",
+        "def algNames : List String := [\"e\", \"ev\", \"F\"]",
+        "def paramValues : Fin 5 → ℚ := ![(1.0 : ℚ), (0.2 : ℚ), (1.0 : ℚ), (2.0 : ℚ), (0.8 : ℚ)]",
+        "def alg_e : Expr :=\n  (.sub (.state 0) (.input 0))",
+        "def alg_F : Expr :=\n  (.sub (.sub (.input 2) (.mul (.param 3) alg_e)) (.mul (.param 4) alg_ev))",
+        "def model : ODE 2 4 5 where",
+        "  f := ![(.state 1), (.div (.sub (.sub (.add alg_F (.input 3)) (.mul (.param 1) (.state 1))) (.mul (.param 2) (.state 0))) (.param 0))]",
+        "theorem agrees (t : ℝ)",
+        "theorem paramValues_bound",
+    ] {
+        assert!(sem.contains(expected), "missing {expected:?} in:\n{sem}");
+    }
+}
+
+#[test]
+fn dynacert_sem_numbers_parameters_with_exact_values_and_bindings() {
+    let source = r#"
+model Derived
+  parameter Boolean useD = true;
+  parameter Integer n = 2;
+  parameter Real m = 2.0;
+  parameter Real dxy = 0.12/m;
+  parameter Real c = if useD then 0.5 else 0;
+  parameter Real r = sqrt(2);
+  Real x(start = 1, fixed = true);
+equation
+  der(x) = -(dxy + c + n + r)*x;
+end Derived;
+"#;
+    let result = compile_source(source, "Derived");
+    let files = render_example_target(&result.dae, "dynacert_sem", "Derived");
+    let sem = rendered_file(&files, "Derived/Sem.lean");
+    for expected in [
+        "def paramNames : List String := [\"m\", \"dxy\", \"c\"]",
+        "def paramValues : Fin 3 → ℚ := ![(2.0 : ℚ), ((0.12 : ℚ) / (2.0 : ℚ)), (0.5 : ℚ)]",
+        "def bind_dxy : Expr :=\n  (.div (.const 0.12) (.param 0))",
+        "def paramBindings : List (ℕ × Expr) := [(1, bind_dxy)]",
+        "def derivedParamNames : List String := [\"r\"]",
+        "def par_r : Expr :=\n  (.sqrt (.const 2))",
+        "(.const 2)",
+        "useD := true",
+        "n := 2",
+    ] {
+        assert!(sem.contains(expected), "missing {expected:?} in:\n{sem}");
+    }
+}
+
+fn dynacert_sem_error(source: &str, model_name: &str) -> String {
+    let result = compile_source(source, model_name);
+    let root = examples_template_root().join("dynacert_sem");
+    let target = rumoca_compile::codegen::targets::TargetBundle::load(
+        root.to_str().expect("example target path should be utf8"),
+    )
+    .expect("load target");
+    let manifest = target.parse_manifest().expect("parse target");
+    let error = rumoca_compile::codegen::targets::render_dae_target_files(
+        &target,
+        &manifest,
+        &result.dae,
+        model_name,
+    )
+    .expect_err("model must be rejected");
+    format!("{error:#}")
+}
+
+#[test]
+fn dynacert_sem_rejects_what_the_expr_grammar_cannot_state() {
+    let implicit = dynacert_sem_error(
+        r#"
+model Implicit
+  Real x(start = 1, fixed = true);
+  Real y;
+equation
+  der(x) = -y;
+  x = y*y*y + y;
+end Implicit;
+"#,
+        "Implicit",
+    );
+    assert!(
+        implicit.contains("dynacert-sem-implicit-equation"),
+        "{implicit}"
+    );
+    let switching = dynacert_sem_error(
+        r#"
+model Switching
+  Real x(start = 1, fixed = true);
+  Real y;
+equation
+  y = if x > 0 then -x else x;
+  der(x) = y;
+end Switching;
+"#,
+        "Switching",
+    );
+    assert!(
+        switching.contains("dynacert-sem-expression") && switching.contains("`y`"),
+        "{switching}"
+    );
+    let timed = dynacert_sem_error(
+        r#"
+model Timed
+  Real x(start = 1, fixed = true);
+equation
+  der(x) = -x + sin(time);
+end Timed;
+"#,
+        "Timed",
+    );
+    assert!(timed.contains("time"), "{timed}");
+}
+
+#[test]
+fn dynacert_sem_omits_unused_inexpressible_algebraics() {
+    let source = r#"
+model Unused
+  Real x(start = 1, fixed = true);
+  Real a "unused by der";
+  Real b;
+equation
+  b = 2*x;
+  a = abs(x);
+  der(x) = -b;
+end Unused;
+"#;
+    let result = compile_source(source, "Unused");
+    let files = render_example_target(&result.dae, "dynacert_sem", "Unused");
+    let sem = rendered_file(&files, "Unused/Sem.lean");
+    assert!(sem.contains("def alg_b : Expr"), "{sem}");
+    assert!(
+        sem.contains("-- `a` is not substituted: builtin abs"),
+        "{sem}"
+    );
+    assert!(sem.contains("No agreement lemma"), "{sem}");
 }

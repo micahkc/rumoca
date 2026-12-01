@@ -72,6 +72,24 @@
 {%- macro var_type(flat, name) -%}
 {{ flat.variable_type_names[name] | default("Real") }}
 {%- endmacro -%}
+{#- Macro: one equation partition, each unmaterialized `for` family as a loop -#}
+{%- macro equation_rows(rows) -%}
+{%- for row in rows %}
+{%- if "loop" in row %}
+{%- for header in row.loop.headers %}
+  {{ header }}
+{%- endfor %}
+{%- for eq in row.loop.equations %}
+    {{ render_flat_equation(eq, cfg) }};
+{%- endfor %}
+{%- for _ in row.loop.headers %}
+  end for;
+{%- endfor %}
+{%- else %}
+  {{ render_flat_equation(row.equation, cfg) }};
+{%- endif %}
+{%- endfor %}
+{%- endmacro -%}
 {#- Macro: assert-equation statement -#}
 {%- macro render_assert_eq(assert_eq) -%}
 assert({{ render_expr(assert_eq.condition, cfg) }}, {{ render_expr(assert_eq.message, cfg) }}{% if assert_eq.level is not none %}, {{ render_expr(assert_eq.level, cfg) }}{% endif %})
@@ -97,17 +115,13 @@ protected
 {%- endfor %}
 {%- endif %}
 equation
-{%- for eq in flat.equations %}
-  {{ render_flat_equation(eq, cfg) }};
-{%- endfor -%}
+{{- equation_rows(flat_equation_rows.regular) -}}
 {%- for assert_eq in flat.assert_equations %}
   {{ render_assert_eq(assert_eq) }};
 {%- endfor -%}
 {%- if flat.initial_equations | length > 0 or flat.initial_assert_equations | length > 0 %}
 initial equation
-{%- for eq in flat.initial_equations %}
-  {{ render_flat_equation(eq, cfg) }};
-{%- endfor -%}
+{{- equation_rows(flat_equation_rows.initial) -}}
 {%- for assert_eq in flat.initial_assert_equations %}
   {{ render_assert_eq(assert_eq) }};
 {%- endfor -%}

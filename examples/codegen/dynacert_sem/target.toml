@@ -1,0 +1,43 @@
+version = 1
+ir = "dae"
+name = "dynacert-sem"
+description = "DynaCert deep embedding: the model as a Dynacert.Sem.ODE over Dynacert.Sem.Expr (algebraics substituted, exact parameter values), with the shallow lean-dae model and an agreement lemma"
+execution_mode = "source-transform"
+deployment_class = "symbolic"
+readiness_level = 0
+completion_message = """DynaCert Sem package written to: {{ out_dir }}
+Check inside a DynaCert Lean project (it imports Dynacert.Sem.Model):
+copy Rumoca/, <Model>.lean and <Model>/Sem.lean next to it and run `lake env lean <Model>/Sem.lean`"""
+
+[capabilities]
+continuous_states = true
+residual_equations = true
+structured_equation_families = true
+external_functions = false
+external_tables = false
+random = false
+initialization = false
+events = true            # if-expressions only (decided statically in Sem.lean); the templates reject when/reinit/pre
+runtime_events = false
+clocks = false
+dynamic_ranges = false
+
+# The shallow lean-dae model (same templates as examples/codegen/lean_dae, by symlink), which the
+# agreement lemma in Sem.lean refers to.
+[[files]]
+path = "Rumoca/Prelude.lean"
+template = "prelude.lean.jinja"
+
+[[files]]
+path = "{{ model_name | sanitize }}.lean"
+template = "model.lean.jinja"
+
+[[files]]
+path = "Rumoca/Fn/{% for seg in function.name | split('.') | list %}{{ seg | sanitize }}{{ '/' if not loop.last else '' }}{% endfor %}.lean"
+template = "model.lean.jinja"
+each = "function"
+
+# The deep embedding.
+[[files]]
+path = "{{ model_name | sanitize }}/Sem.lean"
+template = "sem.lean.jinja"
