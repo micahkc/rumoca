@@ -81,6 +81,25 @@ with persistent failures. Upstream commit
 `crates/diffsol/src/ode_solver/bdf.rs`. A per-step convergence-failure budget is
 also the documented [CVODE recovery contract](https://sundials.readthedocs.io/en/v7.5.0/cvode/Usage/).
 
+The fifth correction defers the hard-stop step cut to the start of the next
+step. Diffsol checked the stop at the end of `step()` and, when the next step
+would cross it, immediately rescaled the difference table to the shortened step.
+That table is also the accepted step's continuous extension, which the Rumoca
+host samples after `step()` returns (accepted-endpoint agreement, root scans,
+output rows). When a step ends just short of the stop, the cut factor is tiny,
+and evaluating the order-k extension back at the accepted interval's left
+endpoint extrapolates over `h_old / h_new` new steps, amplifying rounding by
+about `(h_old / h_new)^k`. A step ending 6e-6 before a time event after a
+4.4e-2 step at order 5 put the left endpoint 2.5e-4 away from the accepted
+state, and the host correctly refused it ("accepted-interval left endpoint
+sampler state ... disagreement exceeds ..."). About 2% of randomized runs of a
+linear closed-loop model with piecewise-constant `time` switches failed this
+way on BDF and passed on the RK host. The end of a step now only reports a
+reached stop, and `step()` applies the cut before predicting, so the extension
+is unchanged until the next step begins; Diffsol's own root finder already
+sampled it before the cut. The direct dependency regression is
+`me_integrator/tests.rs::native_bdf_extension_survives_a_step_ending_just_short_of_a_stop`.
+
 The workspace patch makes local, CI, native, and Wasm builds use the same
 corrected source. A registry-published Rumoca crate cannot rely on a workspace
 `[patch]`: registry publication still requires an upstream release containing

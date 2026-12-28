@@ -139,12 +139,24 @@ pub(super) fn initial_input_values(
     model: &dae::Dae,
     opts: &SimOptions,
 ) -> Result<HashMap<String, f64>, SimulationDiagnosticError> {
-    if opts.initial_inputs.is_empty() {
+    if opts.initial_inputs.is_empty() && opts.input_schedule.is_empty() {
         return Ok(HashMap::new());
     }
     let input_names = input_scalar_names(model);
-    let mut values = HashMap::with_capacity(opts.initial_inputs.len());
-    for (name, value) in &opts.initial_inputs {
+    // Reject a name the schedule writes only mid-run here, before any solve,
+    // rather than at the input event that would first apply it.
+    if let Some(name) = opts
+        .input_schedule
+        .input_names()
+        .find(|name| !input_names.contains(*name))
+    {
+        return Err(invalid(format!("`{name}` is not an input of this model")));
+    }
+    // A scheduled value held at the start initializes the input; an explicit
+    // initial input wins over it.
+    let scheduled = opts.input_schedule.values_at_start(opts.t_start);
+    let mut values = HashMap::with_capacity(opts.initial_inputs.len() + scheduled.len());
+    for (name, value) in scheduled.iter().chain(&opts.initial_inputs) {
         if !value.is_finite() {
             return Err(invalid(format!("initial input `{name}` must be finite")));
         }

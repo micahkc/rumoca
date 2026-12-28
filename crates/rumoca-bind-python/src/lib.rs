@@ -42,6 +42,7 @@ pub mod codegen;
 pub mod diagnostics;
 pub mod error;
 pub mod gradient;
+pub mod inputs;
 pub mod metadata;
 pub mod model;
 pub mod result;
@@ -81,6 +82,19 @@ pub(crate) fn unknown_name_message(kind: &str, name: &str, candidates: &[String]
                 )
             }
         }
+    }
+}
+
+/// [`unknown_name_message`] for a name looked up among scalar names, which
+/// first explains that an array's base name must be addressed by element.
+pub(crate) fn unknown_scalar_message(kind: &str, name: &str, scalars: &[String]) -> String {
+    let element = format!("{name}[");
+    if scalars.iter().any(|scalar| scalar.starts_with(&element)) {
+        format!(
+            "{name:?} is an array {kind}; address its elements by scalar name, e.g. {element}1]"
+        )
+    } else {
+        unknown_name_message(kind, name, scalars)
     }
 }
 

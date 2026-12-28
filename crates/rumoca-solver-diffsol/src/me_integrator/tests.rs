@@ -113,6 +113,55 @@ fn native_bdf_endpoint_matches_its_continuous_extension() {
 }
 
 #[test]
+fn native_bdf_extension_survives_a_step_ending_just_short_of_a_stop() {
+    // A step that ends just short of a hard stop must keep its own continuous
+    // extension: cutting the next step to land on the stop may not rescale the
+    // difference table the host still samples the accepted interval from.
+    // Before the deferral, the cut (here ~1e-4 of the step) made the order-k
+    // extension extrapolate ~1e4 new steps back, amplifying rounding by ~1e4^k.
+    let problem = OdeBuilder::<FaerMat<f64>>::new()
+        .t0(0.0)
+        .h0(1e-3)
+        .rtol(1e-6)
+        .atol([1e-6])
+        .rhs_implicit(
+            |_x, _p, t, out| out[0] = t.cos(),
+            |_x, _p, _t, _v, out| out[0] = 0.0,
+        )
+        .init(|_p, _t, out| out[0] = 0.0, 1)
+        .build()
+        .unwrap();
+    let mut method = problem.bdf::<FaerLU<f64>>().unwrap();
+    let mut max_order = 0;
+    for _ in 0..200 {
+        let (previous_time, previous_state) = {
+            let state = method.state();
+            (state.t, state.y.as_slice()[0])
+        };
+        // Stop just past where the next step would end, so it ends just short.
+        let stop = previous_time + method.state().h * (1.0 + 1e-4);
+        method.set_stop_time(stop).unwrap();
+        method.step().unwrap();
+        max_order = max_order.max(method.order());
+        let sampled = method.interpolate(previous_time).unwrap().as_slice()[0];
+        assert!(
+            (sampled - previous_state).abs() <= 1e-12 * (1.0 + previous_state.abs()),
+            "left endpoint {previous_time}: state={previous_state}, extension={sampled} \
+             (order {})",
+            method.order()
+        );
+        if method.state().t > 5.0 {
+            break;
+        }
+    }
+    assert!(
+        max_order >= 3,
+        "the scenario must reach a high order, got {max_order}"
+    );
+    assert!(method.state().t > 5.0, "the run must make progress");
+}
+
+#[test]
 fn shortened_bdf_step_preserves_the_stiff_voltage_solution() {
     use diffsol::{
         BacktrackingLineSearch, Bdf, BdfState, FaerSparseLU, FaerSparseMat, NewtonNonlinearSolver,

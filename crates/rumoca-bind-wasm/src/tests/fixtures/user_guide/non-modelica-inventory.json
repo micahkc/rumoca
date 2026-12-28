@@ -202,14 +202,15 @@
     {"page": "tools/python.md", "line": 59, "language": "python", "source_sha256": "713c2c4cd0f10599c306d25d8a0a4a2308eb86484d22adb56a77d0e702934b56", "profile": "executable-context-python", "source_line_count": 6},
     {"page": "tools/python.md", "line": 70, "language": "python", "source_sha256": "237af8456bcb458695570515f29408edc6357212ec95ed6e4a1c6f5295f0d0aa", "profile": "executable-context-python", "source_line_count": 5},
     {"page": "tools/python.md", "line": 98, "language": "python", "source_sha256": "c1bc014ac160b4e63dde3e7fe77a4eafcf1f7a2a270c0d724eeb06aa0d09323c", "profile": "executable-context-python", "source_line_count": 3},
-    {"page": "tools/python.md", "line": 112, "language": "python", "source_sha256": "bbc79a3a2c2bf13a858a41994ae3b92ac33986216c39384dcf5aeeb43ac09881", "profile": "executable-context-python", "source_line_count": 13},
-    {"page": "tools/python.md", "line": 134, "language": "python", "source_sha256": "1193da9e5fe3ecdf8051fdb7e6d35a65e25874e7da7f3de8d20ff9cba5cd89b7", "profile": "executable-context-python", "source_line_count": 2},
-    {"page": "tools/python.md", "line": 143, "language": "python", "source_sha256": "c039f9197304af0cb95ea8d9f40218faf2517e3ce244cb4e764e121f684efe16", "profile": "executable-context-python", "source_line_count": 1},
-    {"page": "tools/python.md", "line": 149, "language": "python", "source_sha256": "a7ca7ed04816a01251e92feac7c57ade53eed07e21504595a2abd3987fee8d19", "profile": "executable-context-python", "source_line_count": 7},
-    {"page": "tools/python.md", "line": 169, "language": "cmake", "source_sha256": "04ef8edd8a78afd2a37aab4d0b7aeafdfdcc2aa9b06c8f67c3df12aa1959ff75", "profile": "project-template-cmake", "source_line_count": 17},
-    {"page": "tools/python.md", "line": 192, "language": "cmake", "source_sha256": "aaa5744bc1327489cb37fe1ef2b45ccc8438c7e66b918373dfd4485871a51186", "profile": "project-template-cmake", "source_line_count": 5},
-    {"page": "tools/python.md", "line": 209, "language": "text", "source_sha256": "9a4675c83281dcb9507cb3bfe0f0889588db66fb540a1ac7abe13049ea6ab1eb", "profile": "executable-notebook-text", "source_line_count": 2},
-    {"page": "tools/python.md", "line": 225, "language": "python", "source_sha256": "bc1861f0e9c3567a213dd04113650cdc76519c4a2c2e59563fadafbc596a7d8b", "profile": "executable-context-python", "source_line_count": 2},
+    {"page": "tools/python.md", "line": 114, "language": "python", "source_sha256": "bbc79a3a2c2bf13a858a41994ae3b92ac33986216c39384dcf5aeeb43ac09881", "profile": "executable-context-python", "source_line_count": 13},
+    {"page": "tools/python.md", "line": 152, "language": "python", "source_sha256": "adb1c90dc99c2538ad55676cc08b6298f26e7d35d54977f70758f8fc8ce25063", "profile": "executable-context-python", "source_line_count": 16},
+    {"page": "tools/python.md", "line": 177, "language": "python", "source_sha256": "1193da9e5fe3ecdf8051fdb7e6d35a65e25874e7da7f3de8d20ff9cba5cd89b7", "profile": "executable-context-python", "source_line_count": 2},
+    {"page": "tools/python.md", "line": 186, "language": "python", "source_sha256": "c039f9197304af0cb95ea8d9f40218faf2517e3ce244cb4e764e121f684efe16", "profile": "executable-context-python", "source_line_count": 1},
+    {"page": "tools/python.md", "line": 192, "language": "python", "source_sha256": "a7ca7ed04816a01251e92feac7c57ade53eed07e21504595a2abd3987fee8d19", "profile": "executable-context-python", "source_line_count": 7},
+    {"page": "tools/python.md", "line": 212, "language": "cmake", "source_sha256": "04ef8edd8a78afd2a37aab4d0b7aeafdfdcc2aa9b06c8f67c3df12aa1959ff75", "profile": "project-template-cmake", "source_line_count": 17},
+    {"page": "tools/python.md", "line": 235, "language": "cmake", "source_sha256": "aaa5744bc1327489cb37fe1ef2b45ccc8438c7e66b918373dfd4485871a51186", "profile": "project-template-cmake", "source_line_count": 5},
+    {"page": "tools/python.md", "line": 252, "language": "text", "source_sha256": "9a4675c83281dcb9507cb3bfe0f0889588db66fb540a1ac7abe13049ea6ab1eb", "profile": "executable-notebook-text", "source_line_count": 2},
+    {"page": "tools/python.md", "line": 268, "language": "python", "source_sha256": "bc1861f0e9c3567a213dd04113650cdc76519c4a2c2e59563fadafbc596a7d8b", "profile": "executable-context-python", "source_line_count": 2},
     {"page": "tools/vscode.md", "line": 22, "language": "toml", "source_sha256": "047a3344a41395fbed0eeb44fa3dc5489360cb1de5a7d9aa5f36960dbec8d214", "profile": "configuration-context-toml", "source_line_count": 4}
   ]
 }

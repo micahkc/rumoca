@@ -63,6 +63,7 @@ impl SimConfig {
 use crate::codegen::CodegenResult;
 use crate::error::{ApiError, ApiResult};
 use crate::gradient::GradientResult;
+use crate::inputs::InputWindow;
 use crate::metadata::{ParamView, ParameterInfo, VarView, VariableInfo};
 use crate::result::Result as SimPyResult;
 use crate::{PyRuntimeStringError, render_target_files};
@@ -208,8 +209,115 @@ impl Model {
 }
 
 /// Convert an optional `{name: value}` mapping to override pairs.
-fn to_pairs(map: Option<HashMap<String, f64>>) -> Vec<(String, f64)> {
-    map.map(|m| m.into_iter().collect()).unwrap_or_default()
+fn to_pairs(map: Option<&HashMap<String, f64>>) -> Vec<(String, f64)> {
+    map.map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect())
+        .unwrap_or_default()
+}
+
+/// The output interval a run records on: the requested `dt`, else the same
+/// default the batch driver derives from the horizon. Callable inputs are
+/// sampled on this grid.
+fn output_interval(opts: &SimOptions) -> f64 {
+    opts.dt
+        .filter(|dt| dt.is_finite() && *dt > 0.0)
+        .unwrap_or_else(|| ((opts.t_end - opts.t_start).abs() / 500.0).max(1.0e-3))
+}
+
+/// Run one simulation, returning its outcome (error rendered) and wall time.
+fn timed_simulation(
+    dae: &rumoca_ir_dae::Dae,
+    opts: &SimOptions,
+) -> (std::result::Result<rumoca_sim::SimResult, String>, f64) {
+    let started = Instant::now();
+    let sim = simulate_with_diagnostics(dae, opts).map_err(|e| format!("{e}"));
+    (sim, started.elapsed().as_secs_f64())
+}
+
+type TimedOutcome = (std::result::Result<rumoca_sim::SimResult, String>, f64);
+
+/// Run every request on `workers` threads, which pull the next unclaimed run
+/// index so uneven run times balance; outcomes come back in request order.
+fn run_parallel(
+    dae: &rumoca_ir_dae::Dae,
+    requests: &[SimOptions],
+    workers: usize,
+) -> Vec<TimedOutcome> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if workers <= 1 {
+        return requests
+            .iter()
+            .map(|opts| timed_simulation(dae, opts))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<TimedOutcome>>> =
+        requests.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(opts) = requests.get(index) else {
+                        break;
+                    };
+                    let outcome = timed_simulation(dae, opts);
+                    *slots[index].lock().unwrap_or_else(|p| p.into_inner()) = Some(outcome);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|p| p.into_inner())
+                .unwrap_or_else(|| (Err("run did not complete".to_string()), 0.0))
+        })
+        .collect()
+}
+
+/// Expand a batch argument that is either one mapping shared by every run or
+/// a sequence of `runs` mappings, one per run.
+fn per_run<'py>(
+    value: Option<&Bound<'py, PyAny>>,
+    runs: usize,
+    what: &str,
+) -> ApiResult<Vec<Option<Bound<'py, PyAny>>>> {
+    let Some(value) = value else {
+        return Ok(vec![None; runs]);
+    };
+    if value.downcast::<pyo3::types::PyMapping>().is_ok() {
+        return Ok(vec![Some(value.clone()); runs]);
+    }
+    let items: Vec<Bound<'py, PyAny>> = value.extract().map_err(|_| {
+        ApiError::Py(pyo3::exceptions::PyTypeError::new_err(format!(
+            "{what} must be a mapping shared by every run or a sequence of one mapping per run"
+        )))
+    })?;
+    if items.len() != runs {
+        return Err(ApiError::Py(pyo3::exceptions::PyValueError::new_err(
+            format!("{what} has {} entries but params has {runs}", items.len()),
+        )));
+    }
+    Ok(items.into_iter().map(Some).collect())
+}
+
+/// Name the batch run an argument error belongs to, keeping its exception type.
+fn prefix_run_error(py: Python<'_>, index: usize, error: ApiError) -> ApiError {
+    let error: PyErr = error.into();
+    let value = error.value_bound(py);
+    // `args[0]` is the bare message (a KeyError's `str()` would re-quote it).
+    let detail = value
+        .getattr("args")
+        .and_then(|args| args.get_item(0))
+        .and_then(|arg| arg.extract::<String>())
+        .unwrap_or_else(|_| value.to_string());
+    ApiError::Py(PyErr::from_type_bound(
+        error.get_type_bound(py),
+        format!("run {index}: {detail}"),
+    ))
 }
 
 /// Convert an optional `**kwargs` dict to override pairs (each value as `f64`).
@@ -428,43 +536,98 @@ impl Model {
         start: Option<HashMap<String, f64>>,
         inputs: Option<&Bound<'_, PyAny>>,
     ) -> ApiResult<SimPyResult> {
-        if inputs.is_some() {
-            return Err(ApiError::Sim(
-                "time-varying inputs= are a fast-follower (roadmap §8); not yet available"
-                    .to_string(),
-            ));
-        }
-
-        // Merge with_params/with_start handles with call-time overrides
-        // (call-time wins), then validate before building options.
-        let param_overrides = merge_overrides(&self.param_overrides, &to_pairs(params));
-        let start_overrides = merge_overrides(&self.start_overrides, &to_pairs(start));
-        self.validate_param_overrides(&param_overrides)?;
-        self.validate_start_overrides(&start_overrides)?;
-
         let (t_start, t_end) = match t {
             Some(t) => parse_time_span(t)?,
             None => (0.0, 1.0),
         };
-        let mut opts = self.build_sim_options(t_start, t_end, dt, config.unwrap_or_default());
-        opts.param_overrides = param_overrides;
-        opts.start_overrides = start_overrides;
+        let base = self.build_sim_options(t_start, t_end, dt, config.unwrap_or_default());
+        let opts = self.run_options(&base, params.as_ref(), start.as_ref(), inputs)?;
 
         // Release the GIL for the solve; `with_gil` is cheap when already held.
         // Bind `&Dae` before the closure so it captures a `Send` reference, not
         // the `!Send` `Rc`. The solver-neutral dispatcher honors `solver_mode`
         // (auto/bdf via diffsol, rk-like via rk45), applying overrides identically.
         let dae = &self.result.dae;
-        let started = Instant::now();
-        let sim = Python::with_gil(|py| py.allow_threads(|| simulate_with_diagnostics(dae, &opts)))
-            .map_err(|e| ApiError::Sim(format!("{e}")))?;
-        let simulate_seconds = started.elapsed().as_secs_f64();
+        let (sim, simulate_seconds) =
+            Python::with_gil(|py| py.allow_threads(|| timed_simulation(dae, &opts)));
+        let sim = sim.map_err(ApiError::Sim)?;
         Ok(SimPyResult::from_sim(
             self.name.clone(),
             sim,
             None,
             Some(simulate_seconds),
         ))
+    }
+
+    /// Simulate one run per entry of `params` over the same horizon and solver
+    /// configuration, without a Python round trip per run: the runs execute
+    /// with the GIL released, spread over `workers` threads (default: the
+    /// available cores). Results come back in `params` order.
+    ///
+    /// `start` and `inputs` are either one mapping shared by every run or a
+    /// sequence with one mapping per run. A failed run raises
+    /// `SimulationError` naming its index, unless `return_exceptions=True`, in
+    /// which case its slot holds the `SimulationError` instance instead.
+    #[pyo3(signature = (
+        params, t=None, *, dt=None, config=None, start=None, inputs=None, workers=None,
+        return_exceptions=false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn simulate_batch(
+        &self,
+        py: Python<'_>,
+        params: Vec<HashMap<String, f64>>,
+        t: Option<&Bound<'_, PyAny>>,
+        dt: Option<f64>,
+        config: Option<SimConfig>,
+        start: Option<&Bound<'_, PyAny>>,
+        inputs: Option<&Bound<'_, PyAny>>,
+        workers: Option<usize>,
+        return_exceptions: bool,
+    ) -> ApiResult<Vec<PyObject>> {
+        let (t_start, t_end) = match t {
+            Some(t) => parse_time_span(t)?,
+            None => (0.0, 1.0),
+        };
+        let base = self.build_sim_options(t_start, t_end, dt, config.unwrap_or_default());
+        let runs = params.len();
+        let starts = per_run(start, runs, "start")?;
+        let inputs = per_run(inputs, runs, "inputs")?;
+        let mut requests = Vec::with_capacity(runs);
+        for (index, params) in params.iter().enumerate() {
+            let start = match &starts[index] {
+                Some(start) => Some(start.extract::<HashMap<String, f64>>()?),
+                None => None,
+            };
+            let opts = self
+                .run_options(&base, Some(params), start.as_ref(), inputs[index].as_ref())
+                .map_err(|error| prefix_run_error(py, index, error))?;
+            requests.push(opts);
+        }
+
+        let workers = workers
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+            .clamp(1, runs.max(1));
+        let dae = &self.result.dae;
+        let outcomes = py.allow_threads(|| run_parallel(dae, &requests, workers));
+
+        let mut results = Vec::with_capacity(runs);
+        for (index, (outcome, seconds)) in outcomes.into_iter().enumerate() {
+            match outcome {
+                Ok(sim) => {
+                    let result = SimPyResult::from_sim(self.name.clone(), sim, None, Some(seconds));
+                    results.push(Py::new(py, result)?.into_py(py));
+                }
+                Err(message) => {
+                    let error: PyErr = ApiError::Sim(format!("run {index}: {message}")).into();
+                    if !return_exceptions {
+                        return Err(ApiError::Py(error));
+                    }
+                    results.push(error.into_value(py).into_py(py));
+                }
+            }
+        }
+        Ok(results)
     }
 
     /// Steady-state gradient `d(objective)/dp` of a solver-y variable (a state or
@@ -503,7 +666,7 @@ impl Model {
 
         // The linearization state point: model start handles merged with call-time
         // `state` (call-time wins), validated as real state names before use.
-        let state_point = merge_overrides(&self.start_overrides, &to_pairs(state));
+        let state_point = merge_overrides(&self.start_overrides, &to_pairs(state.as_ref()));
         self.validate_start_overrides(&state_point)?;
         // Tunable-parameter overrides carry into the lowering (honored by the
         // overrides-aware probe); validate them up front for a precise error.
@@ -603,6 +766,57 @@ impl Model {
 }
 
 impl Model {
+    /// The options for one run: `base` (horizon + solver config) with this
+    /// handle's overrides merged under the call-time ones (call-time wins), all
+    /// validated, plus the run's input schedule.
+    fn run_options(
+        &self,
+        base: &SimOptions,
+        params: Option<&HashMap<String, f64>>,
+        start: Option<&HashMap<String, f64>>,
+        inputs: Option<&Bound<'_, PyAny>>,
+    ) -> ApiResult<SimOptions> {
+        let param_overrides = merge_overrides(&self.param_overrides, &to_pairs(params));
+        let start_overrides = merge_overrides(&self.start_overrides, &to_pairs(start));
+        self.validate_param_overrides(&param_overrides)?;
+        self.validate_start_overrides(&start_overrides)?;
+        let mut opts = base.clone();
+        opts.param_overrides = param_overrides;
+        opts.start_overrides = start_overrides;
+        if let Some(inputs) = inputs {
+            let known: Vec<String> = self
+                .scalar_names_with_role(VariableRole::Input, |_| ())
+                .into_iter()
+                .map(|(name, ())| name)
+                .collect();
+            let window = InputWindow {
+                t_start: opts.t_start,
+                t_end: opts.t_end,
+                sample_dt: output_interval(&opts),
+            };
+            opts.input_schedule = crate::inputs::input_schedule(inputs, &known, &window)?;
+        }
+        Ok(opts)
+    }
+
+    /// Every scalar name (`w[1]`, `w[2]`, … for an array) of the variables with
+    /// `role`, each paired with `tag` of its declaring variable.
+    fn scalar_names_with_role<T: Copy>(
+        &self,
+        role: VariableRole,
+        tag: impl Fn(rumoca_ir_dae::VariableView<'_>) -> T,
+    ) -> Vec<(String, T)> {
+        self.result.dae.inspect(|view| {
+            view.variables()
+                .filter(|(_, variable)| variable.role() == role)
+                .flat_map(|(_, variable)| {
+                    let value = tag(variable);
+                    variable.scalar_names().map(move |name| (name, value))
+                })
+                .collect()
+        })
+    }
+
     fn variables_with_role(&self, role: VariableRole) -> VarView {
         VarView::new(self.result.dae.inspect(|view| {
             view.variables()
@@ -631,12 +845,10 @@ impl Model {
         if overrides.is_empty() {
             return Ok(());
         }
-        let params = self.result.dae.inspect(|view| {
-            view.variables()
-                .filter(|(_, variable)| variable.role() == VariableRole::Parameter)
-                .map(|(_, variable)| (variable.name().to_string(), variable.is_tunable()))
-                .collect::<Vec<_>>()
-        });
+        // Overrides are keyed by scalar name, so an array parameter's elements
+        // (`w[3]`) are individually overridable, exactly as the sim layer keys them.
+        let params =
+            self.scalar_names_with_role(VariableRole::Parameter, |variable| variable.is_tunable());
         for (name, _) in overrides {
             let is_tunable = params
                 .iter()
@@ -646,7 +858,7 @@ impl Model {
                 None => {
                     let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
                     return Err(ApiError::Py(pyo3::exceptions::PyKeyError::new_err(
-                        crate::unknown_name_message("parameter", name, &names),
+                        crate::unknown_scalar_message("parameter", name, &names),
                     )));
                 }
                 Some(false) => {

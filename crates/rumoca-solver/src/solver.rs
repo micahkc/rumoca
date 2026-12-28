@@ -281,6 +281,10 @@ pub struct SimOptions {
     /// Missing inputs still require a checked binding. Reset restores these
     /// values before solving the initialization equations again.
     pub initial_inputs: Vec<(String, f64)>,
+    /// Piecewise-constant (zero-order-hold) input values over the run. The
+    /// values a breakpoint at or before `t_start` sets join `initial_inputs`;
+    /// every later breakpoint is applied as an input event at its exact time.
+    pub input_schedule: InputSchedule,
     /// Which execution strategy the runtime may use for compiler-issued Solve
     /// programs. Part of the request so a run's interpreter/native selection is
     /// reproducible and inspectable rather than ambient.
@@ -288,6 +292,85 @@ pub struct SimOptions {
     /// Memory the adjoint sensitivity may spend storing the forward trajectory,
     /// in bytes; a run that needs more is refused with a typed error (SOLVE-C76).
     pub checkpoint_budget_bytes: u64,
+}
+
+/// One instant of an [`InputSchedule`]: the scalar inputs that take a new value
+/// at `time` and hold it until a later breakpoint changes them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputBreakpoint {
+    pub time: f64,
+    pub values: Vec<(String, f64)>,
+}
+
+/// A zero-order-hold input schedule: breakpoints in strictly increasing time,
+/// each setting some scalar inputs. Constructed through [`InputSchedule::new`],
+/// which rejects unordered times and non-finite times or values.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InputSchedule {
+    breakpoints: Vec<InputBreakpoint>,
+}
+
+impl InputSchedule {
+    /// Build a schedule from breakpoints, merging none: two breakpoints at the
+    /// same time are rejected rather than silently ordered.
+    pub fn new(breakpoints: Vec<InputBreakpoint>) -> Result<Self, String> {
+        for point in &breakpoints {
+            if !point.time.is_finite() {
+                return Err(format!("input schedule time {} must be finite", point.time));
+            }
+            if let Some((name, value)) = point.values.iter().find(|(_, v)| !v.is_finite()) {
+                return Err(format!(
+                    "input `{name}` at t={} must be finite, got {value}",
+                    point.time
+                ));
+            }
+        }
+        if let Some(pair) = breakpoints.windows(2).find(|w| w[1].time <= w[0].time) {
+            return Err(format!(
+                "input schedule times must strictly increase ({} then {})",
+                pair[0].time, pair[1].time
+            ));
+        }
+        Ok(Self { breakpoints })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.breakpoints.is_empty()
+    }
+
+    pub fn breakpoints(&self) -> &[InputBreakpoint] {
+        &self.breakpoints
+    }
+
+    /// The held value of every scheduled input at `t_start`: what the
+    /// breakpoints at or before it leave in place, last write winning.
+    pub fn values_at_start(&self, t_start: f64) -> Vec<(String, f64)> {
+        let mut held: Vec<(String, f64)> = Vec::new();
+        for point in self.breakpoints.iter().take_while(|p| p.time <= t_start) {
+            for (name, value) in &point.values {
+                match held.iter_mut().find(|(held_name, _)| held_name == name) {
+                    Some(slot) => slot.1 = *value,
+                    None => held.push((name.clone(), *value)),
+                }
+            }
+        }
+        held
+    }
+
+    /// The breakpoints strictly inside `(t_start, t_end)`, applied as input
+    /// events during the run. One at `t_end` would change nothing observable.
+    pub fn events_within(&self, t_start: f64, t_end: f64) -> &[InputBreakpoint] {
+        let first = self.breakpoints.partition_point(|p| p.time <= t_start);
+        let last = self.breakpoints.partition_point(|p| p.time < t_end);
+        &self.breakpoints[first..last.max(first)]
+    }
+
+    /// Every scalar input name the schedule writes.
+    pub fn input_names(&self) -> impl Iterator<Item = &str> {
+        self.breakpoints
+            .iter()
+            .flat_map(|p| p.values.iter().map(|(name, _)| name.as_str()))
+    }
 }
 
 /// One gibibyte: the default memory budget of a stored forward trajectory.
@@ -309,6 +392,7 @@ impl Default for SimOptions {
             param_overrides: Vec::new(),
             start_overrides: Vec::new(),
             initial_inputs: Vec::new(),
+            input_schedule: InputSchedule::default(),
             execution_policy: SimExecutionPolicy::Auto,
             checkpoint_budget_bytes: DEFAULT_CHECKPOINT_BUDGET_BYTES,
         }
@@ -387,6 +471,42 @@ mod tests {
         DiffsolMethod, SimExecutionEngine, SimExecutionPolicy, SimExecutionReceipt,
         SimNativeRefusal, SimOptions, SimPacingMode, SimSolverMode,
     };
+
+    #[test]
+    fn input_schedule_splits_start_values_from_run_events() {
+        use super::{InputBreakpoint, InputSchedule};
+        let at = |time: f64, values: &[(&str, f64)]| InputBreakpoint {
+            time,
+            values: values.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect(),
+        };
+        let schedule = InputSchedule::new(vec![
+            at(-1.0, &[("u", 1.0), ("v", 5.0)]),
+            at(0.0, &[("u", 2.0)]),
+            at(0.5, &[("u", 3.0)]),
+            at(1.0, &[("v", 6.0)]),
+        ])
+        .unwrap();
+        assert_eq!(
+            schedule.values_at_start(0.0),
+            vec![("u".to_owned(), 2.0), ("v".to_owned(), 5.0)]
+        );
+        let events: Vec<f64> = schedule
+            .events_within(0.0, 1.0)
+            .iter()
+            .map(|p| p.time)
+            .collect();
+        assert_eq!(
+            events,
+            [0.5],
+            "the start and end instants are not run events"
+        );
+        assert!(schedule.events_within(2.0, 3.0).is_empty());
+
+        assert!(InputSchedule::new(vec![at(1.0, &[]), at(1.0, &[])]).is_err());
+        assert!(InputSchedule::new(vec![at(1.0, &[]), at(0.5, &[])]).is_err());
+        assert!(InputSchedule::new(vec![at(f64::NAN, &[])]).is_err());
+        assert!(InputSchedule::new(vec![at(0.0, &[("u", f64::INFINITY)])]).is_err());
+    }
 
     #[test]
     fn admission_names_the_engine_and_the_refusal() {

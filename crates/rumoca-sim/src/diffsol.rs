@@ -295,7 +295,7 @@ fn simulate_prepared(prepared: &PreparedSimulation) -> Result<rumoca_solver::Sim
     }
     let plugin = plugin_for_host(&host, &prepared.opts, BDF_INTEGRATOR)?;
     let mut session = host.into_session(plugin)?;
-    session.run_to_stop(&mut cursor)?;
+    crate::me_backend::run_to_stop_with_inputs(&mut session, &mut cursor, &prepared.opts)?;
     Ok(session.finish())
 }
 

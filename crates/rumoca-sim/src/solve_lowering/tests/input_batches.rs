@@ -149,3 +149,76 @@ end CoupledInputs;
         }
     }
 }
+
+#[test]
+fn batch_input_schedule_holds_each_value_until_its_next_breakpoint() {
+    use crate::{InputBreakpoint, InputSchedule};
+
+    let model = compile(
+        r#"
+model HeldInput
+  input Real u;
+  output Real x(start=0, fixed=true);
+equation
+  der(x) = u;
+end HeldInput;
+"#,
+        "HeldInput",
+    );
+    let at = |time: f64, value: f64| InputBreakpoint {
+        time,
+        values: vec![("u".into(), value)],
+    };
+    // u = 1 on [0, 0.5), -2 on [0.5, 1.5), 4 on [1.5, 2]: x(t) is piecewise linear.
+    let schedule = InputSchedule::new(vec![at(0.0, 1.0), at(0.5, -2.0), at(1.5, 4.0)]).unwrap();
+    for solver_mode in [
+        SimSolverMode::Auto,
+        SimSolverMode::RkLike,
+        SimSolverMode::Bdf,
+    ] {
+        let result = simulate_dae_with_diagnostics(
+            &model,
+            &SimOptions {
+                solver_mode,
+                t_end: 2.0,
+                dt: Some(0.25),
+                input_schedule: schedule.clone(),
+                ..SimOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{solver_mode:?}: {error}"));
+        let x = &result.data[result.names.iter().position(|n| n == "x").unwrap()];
+        for (time, expected) in [(0.5, 0.5), (1.0, -0.5), (1.5, -1.5), (2.0, 0.5)] {
+            let row = result
+                .times
+                .iter()
+                .position(|t| (t - time).abs() < 1e-12)
+                .unwrap();
+            assert!(
+                (x[row] - expected).abs() < 1e-9,
+                "{solver_mode:?} x({time}) = {}, expected {expected}",
+                x[row]
+            );
+        }
+    }
+
+    // A name the schedule only writes mid-run is still rejected up front.
+    let late_unknown = InputSchedule::new(vec![
+        at(0.0, 1.0),
+        InputBreakpoint {
+            time: 1.0,
+            values: vec![("x".into(), 1.0)],
+        },
+    ])
+    .unwrap();
+    let error = simulate_dae_with_diagnostics(
+        &model,
+        &SimOptions {
+            t_end: 2.0,
+            input_schedule: late_unknown,
+            ..SimOptions::default()
+        },
+    )
+    .expect_err("x is not an input");
+    assert!(error.to_string().contains("not an input"), "{error}");
+}

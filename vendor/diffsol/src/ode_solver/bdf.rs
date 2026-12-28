@@ -678,9 +678,19 @@ where
         self.t_predict = t_new;
     }
 
+    /// Report a reached (or passed) stop time and, when `shorten` is set, cut
+    /// the next step so it lands on `tstop`.
+    ///
+    /// Shortening rescales the difference table to the new step size. After
+    /// an accepted step that table is also the step's continuous extension,
+    /// and a large cut (a step ending just short of `tstop`) turns evaluating
+    /// it back over the accepted interval into a high-order extrapolation that
+    /// amplifies rounding by `(h_old / h_new)^order`. The end of a step
+    /// therefore only reports; the cut happens when the next step begins.
     fn handle_tstop(
         &mut self,
         tstop: Eqn::T,
+        shorten: bool,
     ) -> Result<Option<OdeSolverStopReason<Eqn::T>>, DiffsolError> {
         // check if the we are at tstop
         let state = &self.state;
@@ -703,8 +713,9 @@ where
         }
 
         // check if the next step will be beyond tstop, if so adjust the step size
-        if (state.h > M::T::zero() && state.t + state.h > tstop + troundoff)
-            || (state.h < M::T::zero() && state.t + state.h < tstop - troundoff)
+        if shorten
+            && ((state.h > M::T::zero() && state.t + state.h > tstop + troundoff)
+                || (state.h < M::T::zero() && state.t + state.h < tstop - troundoff))
         {
             debug!(
                 "Adjusting step size to hit tstop at t = {}",
@@ -1302,10 +1313,12 @@ where
                 self.config.minimum_timestep
             };
             self._set_step_size(minimum)?;
-            if let Some(tstop) = self.tstop {
-                if let Some(stop) = self.handle_tstop(tstop)? {
-                    return Ok(stop);
-                }
+        }
+        // Land on a hard stop now, not when the previous step was accepted:
+        // see `handle_tstop`.
+        if let Some(tstop) = self.tstop {
+            if let Some(stop) = self.handle_tstop(tstop, true)? {
+                return Ok(stop);
             }
         }
 
@@ -1572,7 +1585,7 @@ where
         }
 
         if let Some(tstop) = self.tstop {
-            if let Some(reason) = self.handle_tstop(tstop).unwrap() {
+            if let Some(reason) = self.handle_tstop(tstop, false).unwrap() {
                 return Ok(reason);
             }
         }
@@ -1583,7 +1596,7 @@ where
 
     fn set_stop_time(&mut self, tstop: <Eqn as Op>::T) -> Result<(), DiffsolError> {
         self.tstop = Some(tstop);
-        if let Some(OdeSolverStopReason::TstopReached) = self.handle_tstop(tstop)? {
+        if let Some(OdeSolverStopReason::TstopReached) = self.handle_tstop(tstop, true)? {
             let error = OdeSolverError::StopTimeAtCurrentTime;
             self.tstop = None;
             return Err(DiffsolError::from(error));

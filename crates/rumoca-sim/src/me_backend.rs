@@ -4,8 +4,8 @@ use indexmap::IndexMap;
 use rumoca_solver::{
     SimExecutionEngine, SimExecutionPolicy, SimExecutionReceipt, SimOptions,
     fmi_me::{
-        MeExecutionBackend, MeInstanceConfig, MeIntegratorBackend, MeModelArtifact,
-        MeNumericalSetup,
+        MeAdvanceOutcome, MeExecutionBackend, MeInstanceConfig, MeIntegratorBackend,
+        MeModelArtifact, MeNumericalSetup,
         driver::{advance_live_session, batch_session_options, live_session_options},
         session::{MeRetainedComponent, MeSimulationSession},
     },
@@ -161,8 +161,35 @@ pub(crate) fn simulate_artifact(
     }
     let plugin = plugin_for_host(&host, opts, integrator)?;
     let mut session = host.into_session(plugin)?;
-    session.run_to_stop(&mut cursor)?;
+    run_to_stop_with_inputs(&mut session, &mut cursor, opts)?;
     Ok(session.finish())
+}
+
+/// Drive a batch session to its stop time, applying each scheduled input
+/// change as an input event at its exact breakpoint. The output cursor spans
+/// every segment, so the trace is one run's trace; a row that falls on a
+/// breakpoint records the left limit (the value held before the change).
+pub(crate) fn run_to_stop_with_inputs(
+    session: &mut MeSimulationSession<'_, '_>,
+    cursor: &mut rumoca_solver::fmi_me::MeOutputCursor,
+    opts: &SimOptions,
+) -> Result<(), SimError> {
+    for point in opts.input_schedule.events_within(opts.t_start, opts.t_end) {
+        if matches!(
+            session.advance_to(point.time, cursor)?,
+            MeAdvanceOutcome::Terminated | MeAdvanceOutcome::ReachedStop
+        ) {
+            return Ok(());
+        }
+        let values: Vec<(&str, f64)> = point
+            .values
+            .iter()
+            .map(|(name, value)| (name.as_str(), *value))
+            .collect();
+        session.set_inputs(&values)?;
+    }
+    session.run_to_stop(cursor)?;
+    Ok(())
 }
 
 pub(crate) fn default_step_size(opts: &SimOptions) -> f64 {
