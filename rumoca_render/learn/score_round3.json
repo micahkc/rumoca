@@ -1,0 +1,110 @@
+[
+ {
+  "scene": "airfield",
+  "scale": "_100",
+  "rate": 0.0,
+  "rule_db": 45.9,
+  "learned_db": 46.46,
+  "rule_ms": 1.6441,
+  "learned_ms": 2.0755
+ },
+ {
+  "scene": "airfield",
+  "scale": "_100",
+  "rate": 0.003,
+  "rule_db": 43.72,
+  "learned_db": 43.7,
+  "rule_ms": 1.5195,
+  "learned_ms": 2.2781
+ },
+ {
+  "scene": "airfield",
+  "scale": "_67",
+  "rate": 0.0,
+  "rule_db": 43.92,
+  "learned_db": 45.79,
+  "rule_ms": 1.4074,
+  "learned_ms": 1.8311
+ },
+ {
+  "scene": "airfield",
+  "scale": "_67",
+  "rate": 0.003,
+  "rule_db": 41.81,
+  "learned_db": 42.09,
+  "rule_ms": 1.4336,
+  "learned_ms": 1.8771
+ },
+ {
+  "scene": "airfield",
+  "scale": "_50",
+  "rate": 0.0,
+  "rule_db": 42.24,
+  "learned_db": 45.15,
+  "rule_ms": 1.3032,
+  "learned_ms": 1.6557
+ },
+ {
+  "scene": "airfield",
+  "scale": "_50",
+  "rate": 0.003,
+  "rule_db": 40.3,
+  "learned_db": 40.64,
+  "rule_ms": 1.4161,
+  "learned_ms": 1.9851
+ },
+ {
+  "scene": "harbor",
+  "scale": "_100",
+  "rate": 0.0,
+  "rule_db": 39.05,
+  "learned_db": 39.31,
+  "rule_ms": 1.3459,
+  "learned_ms": 1.7894
+ },
+ {
+  "scene": "harbor",
+  "scale": "_100",
+  "rate": 0.003,
+  "rule_db": 35.66,
+  "learned_db": 36.11,
+  "rule_ms": 1.1688,
+  "learned_ms": 1.6918
+ },
+ {
+  "scene": "harbor",
+  "scale": "_67",
+  "rate": 0.0,
+  "rule_db": 37.5,
+  "learned_db": 39.06,
+  "rule_ms": 0.8917,
+  "learned_ms": 1.5287
+ },
+ {
+  "scene": "harbor",
+  "scale": "_67",
+  "rate": 0.003,
+  "rule_db": 34.37,
+  "learned_db": 34.84,
+  "rule_ms": 1.0058,
+  "learned_ms": 1.4262
+ },
+ {
+  "scene": "harbor",
+  "scale": "_50",
+  "rate": 0.0,
+  "rule_db": 35.2,
+  "learned_db": 38.0,
+  "rule_ms": 0.8517,
+  "learned_ms": 1.4857
+ },
+ {
+  "scene": "harbor",
+  "scale": "_50",
+  "rate": 0.003,
+  "rule_db": 33.07,
+  "learned_db": 33.6,
+  "rule_ms": 0.8915,
+  "learned_ms": 1.6321
+ }
+]

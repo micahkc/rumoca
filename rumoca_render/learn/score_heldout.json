@@ -1,0 +1,74 @@
+[
+ {
+  "scene": "farm",
+  "scale": "_100",
+  "rate": 0.0,
+  "rule_db": 50.12,
+  "learned_db": 50.66,
+  "rule_ms": 1.3348,
+  "learned_ms": 1.6899
+ },
+ {
+  "scene": "farm",
+  "scale": "_100",
+  "rate": 0.006,
+  "rule_db": 49.29,
+  "learned_db": 49.31,
+  "rule_ms": 1.3505,
+  "learned_ms": 1.7152
+ },
+ {
+  "scene": "farm",
+  "scale": "_50",
+  "rate": 0.0,
+  "rule_db": 46.88,
+  "learned_db": 49.3,
+  "rule_ms": 1.0275,
+  "learned_ms": 1.6384
+ },
+ {
+  "scene": "farm",
+  "scale": "_50",
+  "rate": 0.006,
+  "rule_db": 46.18,
+  "learned_db": 46.59,
+  "rule_ms": 1.0318,
+  "learned_ms": 1.5057
+ },
+ {
+  "scene": "f16_deferred",
+  "scale": "_100",
+  "rate": 0.0,
+  "rule_db": 51.66,
+  "learned_db": 51.63,
+  "rule_ms": 0.7694,
+  "learned_ms": 1.0689
+ },
+ {
+  "scene": "f16_deferred",
+  "scale": "_100",
+  "rate": 0.006,
+  "rule_db": 48.08,
+  "learned_db": 48.23,
+  "rule_ms": 0.766,
+  "learned_ms": 1.11
+ },
+ {
+  "scene": "f16_deferred",
+  "scale": "_50",
+  "rate": 0.0,
+  "rule_db": 47.24,
+  "learned_db": 50.35,
+  "rule_ms": 0.5456,
+  "learned_ms": 1.0326
+ },
+ {
+  "scene": "f16_deferred",
+  "scale": "_50",
+  "rate": 0.006,
+  "rule_db": 42.7,
+  "learned_db": 40.68,
+  "rule_ms": 0.5544,
+  "learned_ms": 0.8382
+ }
+]

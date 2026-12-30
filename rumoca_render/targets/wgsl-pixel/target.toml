@@ -1,0 +1,56 @@
+version = 1
+ir = "solve"
+reads = ["solve"]
+name = "wgsl-pixel"
+description = "A stateless Modelica kernel as WGSL with invocation-private storage, for per-pixel dispatch"
+execution_mode = "jit"
+deployment_class = "gpu"
+readiness_level = 0
+
+[integer]
+minimum = -2147483648
+maximum = 2147483647
+
+[capabilities]
+continuous_states = false
+residual_equations = false
+exact_algebraic_assignments = true
+typed_owners = "wgsl"
+typed_operations = [
+    "constant", "load", "store", "unary", "binary", "compare", "convert",
+    "select", "conditional", "map", "fold", "scale", "broadcast_binary",
+    "matrix_multiply", "cross", "reduce", "fill", "construct_aggregate", "concatenate",
+    "project_element", "project_element_dynamic", "project_slice", "project_view",
+    "update_element", "update_view",
+    "call",
+]
+typed_recursion = false
+max_lane_workspace_cells = 65536
+scalar_fallback = true
+events = false
+runtime_events = false
+forward_ad = false
+reverse_ad = false
+dynamic_control_flow = false
+host_callbacks = false
+initialization = false
+clocks = false
+dynamic_ranges = false
+dynamic_derivative_subscripts = true
+external_functions = false
+external_tables = false
+random = false
+
+[capabilities.tensor]
+matmul = "scalar"
+elementwise = "native"
+stencil = "native"
+reductions = "scalar"
+layout = "row-major"
+supports_dynamic_shapes = false
+sparse = false
+dtypes = ["f32"]
+
+[[files]]
+path = "{{ model_name }}.wgsl"
+template = "kernel.wgsl.jinja"

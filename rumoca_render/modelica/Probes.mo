@@ -1,0 +1,43 @@
+package Probes "Smallest kernels that isolate one language feature each"
+  function scale input Real x; output Real y; algorithm y := 2*x+1; end scale;
+  function branch input Real x; output Real y; algorithm y := 0; if x > 0 then y := x; end if; end branch;
+  function sumsq input Real x[4]; output Real y; algorithm y := 0; for i in 1:4 loop y := y+x[i]*x[i]; end for; end sumsq;
+  function pick input Real x[4]; input Integer k; output Real y; algorithm y := x[k]; end pick;
+  function vec input Real x[3]; output Real y[3]; algorithm y := 2*x; end vec;
+  function early input Real x[4]; output Real y; algorithm y := 0;
+    for i in 1:4 loop if x[i] < 0 then break; end if; y := y+x[i]; end for; end early;
+
+  model A_Scalar input Real a=1; output Real rgb[3]; equation rgb[1]=a; rgb[2]=2*a; rgb[3]=sqrt(abs(a)); end A_Scalar;
+  model B_VectorEq input Real a[3]={1,2,3}; output Real rgb[3]; equation rgb=2*a; end B_VectorEq;
+  model C_ForEq input Real a[3]={1,2,3}; output Real rgb[3]; equation for i in 1:3 loop rgb[i]=a[i]^2; end for; end C_ForEq;
+  model D_Chain input Real a[3]={1,2,3}; output Real rgb[3]; protected Real n[4];
+    equation n[1]=1e12; for i in 1:3 loop n[i+1]=noEvent(if a[i]>0 and a[i]<n[i] then a[i] else n[i]); end for;
+    rgb={n[2],n[3],n[4]}; end D_Chain;
+  model E_IfNoEvent input Real a=1; output Real rgb[3]; equation rgb=noEvent(if a>0 then {a,a,a} else {0,0,0}); end E_IfNoEvent;
+  model F_IfEvent input Real a=1; output Real rgb[3]; equation rgb=if a>0 then {a,a,a} else {0,0,0}; end F_IfEvent;
+  model G_Dot input Real a[3]={1,2,3}; input Real b[3]={1,2,3}; output Real rgb[3]; equation rgb=(a*b)*a; end G_Dot;
+  model H_Slice input Real m[2,7]=zeros(2,7); input Real o[3]=zeros(3); output Real rgb[3]; equation rgb=o-m[1,1:3]; end H_Slice;
+  model I_FnScalar input Real a=1; output Real rgb[3]; equation rgb={scale(a),a,a}; end I_FnScalar;
+  model J_FnBranch input Real a=1; output Real rgb[3]; equation rgb={branch(a),a,a}; end J_FnBranch;
+  model K_FnLoop input Real a[4]={1,2,3,4}; output Real rgb[3]; equation rgb={sumsq(a),0,0}; end K_FnLoop;
+  model L_FnVec input Real a[3]={1,2,3}; output Real rgb[3]; equation rgb=vec(a); end L_FnVec;
+  model M_FnDynIndex input Real a[4]={1,2,3,4}; input Real k=1; output Real rgb[3]; equation rgb={pick(a,integer(k)),0,0}; end M_FnDynIndex;
+  model N_FnBreak input Real a[4]={1,2,3,4}; output Real rgb[3]; equation rgb={early(a),0,0}; end N_FnBreak;
+  model O_MaxNoEvent input Real a=1; output Real rgb[3]; equation rgb={sqrt(noEvent(max(0,a))),0,0}; end O_MaxNoEvent;
+  model P_Constant input Real a=1; output Real rgb[3]; protected constant Real c[3]={1,2,3}; equation rgb=a*c; end P_Constant;
+
+  model Q_ArrayInScalarEq input Real a[3]={1,2,3}; output Real rgb[3]; equation rgb[1]=a[1]; rgb[2]=2*a[2]; rgb[3]=a[3]; end Q_ArrayInScalarEq;
+  model R_ScalarInForEq input Real a=1; output Real rgb[3]; equation for i in 1:3 loop rgb[i]=i*a; end for; end R_ScalarInForEq;
+  model S_ScalarOut input Real a[3]={1,2,3}; output Real r; output Real g; output Real b; equation r=a*a; g=a[1]; b=sum(a); end S_ScalarOut;
+  model T_FnScalarOut input Real a=1; output Real r; output Real g; output Real b; equation r=scale(a); g=branch(a); b=a; end T_FnScalarOut;
+  model U_FnLoopScalarOut input Real a1=1; input Real a2=1; output Real r; output Real g; output Real b; equation r=sumsq({a1,a2,a1,a2}); g=early({a1,a2,a1,a2}); b=a1; end U_FnLoopScalarOut;
+  model V_ScalarInVecEq input Real a=1; output Real rgb[3]; equation rgb=a*{1,2,3}; end V_ScalarInVecEq;
+  model W_ProtectedArray input Real a=1; output Real r; output Real g; output Real b; protected Real t[3]; equation t=a*{1,2,3}; r=t[1]; g=t[2]; b=t[3]; end W_ProtectedArray;
+  model X_FnVecToScalars input Real a1=1; input Real a2=2; input Real a3=3; output Real r; output Real g; output Real b; protected Real t[3]; equation t=vec({a1,a2,a3}); r=t[1]; g=t[2]; b=t[3]; end X_FnVecToScalars;
+  function two input Real x; output Real a; output Real b[2]; algorithm a := x; b := {2*x,3*x}; end two;
+  model Y_TupleEq input Real a=1; output Real r; output Real gb[2]; equation (r,gb)=two(a); end Y_TupleEq;
+  model Z_PackedSlices input Real a=1; output Real r; output Real gb[2]; protected Real t[3];
+    equation t=vec({a,a,a}); r=t[1]; gb=t[2:3]; end Z_PackedSlices;
+  model ZA_PackedMatrix input Real a=1; output Real m[2,2]; protected Real t[4];
+    equation t={a,2*a,3*a,4*a}*1.0; for i in 1:2 loop for j in 1:2 loop m[i,j]=t[2*(i-1)+j]; end for; end for; end ZA_PackedMatrix;
+end Probes;

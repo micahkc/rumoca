@@ -1,0 +1,209 @@
+# Deferred shading with the learned temporal resolve (weights from learn/weights.txt via --set). Every kernel is Modelica.
+#   camera (once) -> G-buffer (raster) -> shade (pixel) -> reproject (pixel) -> resolve (pixel) -> display (pixel)
+# The first three run at the rendered size; the rest at the presented size.
+[frame]
+size = [1280, 720]
+present = "color"
+orbit = "orbit"
+
+[scene]
+target = @TARGET@
+orbit = @ORBIT@
+orbitRate = 0.0          # azimuth per frame, for repeatable motion tests
+jitterScale = 1.0        # 0 disables sub-pixel jitter
+blend = 0.1              # largest weight of the current frame in the resolve; 1 disables history
+blendMoving = 0.5        # the same where the image moved a pixel or more
+sigma = 0.47             # reconstruction filter width, presented pixels
+clampWidth = 1.25        # history clamp, standard deviations
+sameSurface = 0.05       # history is kept where last frame's distance agrees this closely
+sameMotion = 1.0         # or where it moved across the image within this many rendered pixels of this pixel's motion
+fovY = 0.75
+sunDirection = [0.36, -0.48, 0.80]
+sunRadiance = [3.2, 3.0, 2.7]
+exposure = 1.0
+weights = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+[kernel.camera]
+model = "RumocaRender.TemporalCamera"
+[kernel.camera.inputs]
+target = "scene.target"
+orbit = "scene.orbit"
+orbitRate = "scene.orbitRate"
+fovY = "scene.fovY"
+width = "frame.width"
+height = "frame.height"
+near = @NEAR@
+far = @FAR@
+index = "frame.index"
+jitterScale = "scene.jitterScale"
+rendered = ["target.radiance.width", "target.radiance.height"]
+
+[kernel.vertex]
+model = "RumocaRender.MeshVertex"
+[kernel.vertex.inputs]
+position = "attribute.position"
+normal = "attribute.normal"
+pose = "instance.pose"
+previousPose = "instance.previousPose"
+viewProj = "buffer.camera.viewProj"
+
+[kernel.gbuffer]
+model = "RumocaRender.GBufferSurface"
+[kernel.gbuffer.inputs]
+world = "varying.world"
+worldNormal = "varying.worldNormal"
+baseColor = "instance.color"
+baseTexture = "texture.baseColor"
+vertexColor = "attribute.color"
+metallic = "instance.metallic"
+roughness = "instance.roughness"
+displacement = "varying.displacement"
+
+[kernel.shade]
+model = "RumocaRender.DeferredShade"
+[kernel.shade.inputs]
+albedo = "texel.gAlbedo.rgb"
+surface = "texel.gSurface.rg"
+normal = "texel.gNormal.rgb"
+position = "texel.gPosition.rgb"
+covered = "texel.gPosition.a"
+moved = "texel.gMoved.rgb"
+eye = "buffer.camera.eye"
+previousEye = "prev.buffer.camera.eye"
+basis = "buffer.camera.basis"
+previous = "prev.buffer.camera.clean"
+row = "pixel.row"
+col = "pixel.col"
+width = "pass.width"
+height = "pass.height"
+jitter = "buffer.camera.jitter"
+sunDirection = "scene.sunDirection"
+sunRadiance = "scene.sunRadiance"
+
+[kernel.reproject]
+model = "RumocaRender.Reproject"
+[kernel.reproject.inputs]
+motion = "texel.motion"
+seen = "prev.quad.seen.rgb@pixel.uv+texel.motion.rg"
+row = "pixel.row"
+col = "pixel.col"
+width = "pass.width"
+height = "pass.height"
+rendered = ["target.radiance.width", "target.radiance.height"]
+tolerance = "scene.sameSurface"
+motionTolerance = "scene.sameMotion"
+
+[kernel.resolve]
+model = "RumocaRender.LearnedResolve"
+[kernel.resolve.inputs]
+current = ["texel.radiance.rgb@-1,-1:3", "texel.radiance.rgb@0,-1:3", "texel.radiance.rgb@1,-1:3",
+           "texel.radiance.rgb@-1,0:3",  "texel.radiance.rgb:3",      "texel.radiance.rgb@1,0:3",
+           "texel.radiance.rgb@-1,1:3",  "texel.radiance.rgb@0,1:3",  "texel.radiance.rgb@1,1:3"]
+taps = "prev.taps.resolved.rgb@texel.history.rg"
+historyUv = "texel.history.rg"
+valid = "texel.history.b"
+blend = "scene.blend"
+blendMoving = "scene.blendMoving"
+row = "pixel.row"
+col = "pixel.col"
+rendered = ["target.radiance.width", "target.radiance.height"]
+presented = ["pass.width", "pass.height"]
+jitter = "buffer.camera.jitter"
+sigma = "scene.sigma"
+clampWidth = "scene.clampWidth"
+weights = "scene.weights"
+
+[kernel.display]
+model = "RumocaRender.Display"
+[kernel.display.inputs]
+radiance = "texel.resolved.rgb"
+exposure = "scene.exposure"
+
+[target.gAlbedo]
+scale = @SCALE@
+[target.gSurface]
+scale = @SCALE@
+[target.gNormal]
+scale = @SCALE@
+[target.gPosition]
+format = "rgba32float"
+scale = @SCALE@
+[target.depth]
+format = "depth"
+scale = @SCALE@
+[target.radiance]
+scale = @SCALE@
+[target.gMoved]
+scale = @SCALE@
+[target.motion]
+scale = @SCALE@
+[target.seen]
+scale = @SCALE@
+history = true
+[target.pEstimate]
+format = "rgba32float"
+[target.pHistory]
+format = "rgba32float"
+[target.pMean]
+format = "rgba32float"
+[target.pDeviation]
+format = "rgba32float"
+[target.pFeaturesA]
+format = "rgba32float"
+[target.pFeaturesB]
+format = "rgba32float"
+[target.history]
+format = "rgba32float"   # a uv needs more than half precision: 1/2048 is 0.6 pixel
+[target.resolved]
+history = true
+[target.color]
+
+[[pass]]
+kind = "once"
+kernel = "camera"
+
+[[pass]]
+kind = "raster"
+vertex = "vertex"
+fragment = "gbuffer"
+depth = "depth"
+[pass.outputs]
+gAlbedo = ["albedo"]
+gSurface = ["surface"]
+gNormal = ["normal"]
+gPosition = ["position"]
+gMoved = ["moved"]
+
+[[pass]]
+kind = "pixel"
+kernel = "shade"
+[pass.outputs]
+radiance = ["radiance"]
+motion = ["motion"]
+seen = ["seen"]
+
+[[pass]]
+kind = "pixel"
+kernel = "reproject"
+[pass.outputs]
+history = ["history"]
+
+[[pass]]
+kind = "pixel"
+kernel = "resolve"
+[pass.outputs]
+resolved = ["resolved"]
+pEstimate = ["estimate", "rule"]
+pHistory = ["history"]
+pMean = ["mean"]
+pDeviation = ["deviation"]
+pFeaturesA = ["featuresA"]
+pFeaturesB = ["featuresB"]
+
+[[pass]]
+kind = "pixel"
+kernel = "display"
+[pass.outputs]
+color = ["rgb"]
+
+@DRAWS@

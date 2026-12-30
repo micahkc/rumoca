@@ -1,0 +1,90 @@
+round 1: 54000 pixels, loss 0.011219
+step    1  loss 0.011139  |g| 5.70e-04  3.2 s/step
+step    5  loss 0.010639  |g| 5.48e-04  3.5 s/step
+step   10  loss 0.009933  |g| 2.61e-04  4.0 s/step
+step   15  loss 0.009772  |g| 8.91e-05  3.8 s/step
+step   20  loss 0.009816  |g| 2.05e-04  3.9 s/step
+step   25  loss 0.009727  |g| 2.13e-04  4.1 s/step
+step   30  loss 0.009575  |g| 1.42e-04  3.8 s/step
+step   35  loss 0.009543  |g| 2.81e-04  3.7 s/step
+step   40  loss 0.009516  |g| 3.69e-04  3.7 s/step
+step   45  loss 0.009433  |g| 4.01e-04  3.6 s/step
+step   50  loss 0.009382  |g| 3.04e-04  3.6 s/step
+step   55  loss 0.009322  |g| 4.27e-04  3.6 s/step
+step   60  loss 0.009276  |g| 1.65e-04  3.5 s/step
+step   65  loss 0.009200  |g| 2.74e-04  3.6 s/step
+step   70  loss 0.009153  |g| 2.04e-04  3.8 s/step
+step   75  loss 0.009120  |g| 1.77e-04  3.7 s/step
+step   80  loss 0.009080  |g| 3.52e-04  3.7 s/step
+airfield _100  rate 0.0    rule  45.90 dB   learned  44.34 dB   -1.56
+airfield _100  rate 0.003  rule  43.72 dB   learned  43.66 dB   -0.06
+airfield _67   rate 0.0    rule  43.92 dB   learned  41.95 dB   -1.97
+airfield _67   rate 0.003  rule  41.81 dB   learned  41.62 dB   -0.19
+airfield _50   rate 0.0    rule  42.24 dB   learned  40.84 dB   -1.40
+airfield _50   rate 0.003  rule  40.30 dB   learned  40.39 dB   +0.09
+harbor   _100  rate 0.0    rule  39.05 dB   learned  36.95 dB   -2.10
+harbor   _100  rate 0.003  rule  35.66 dB   learned  35.82 dB   +0.16
+harbor   _67   rate 0.0    rule  37.50 dB   learned  34.17 dB   -3.33
+harbor   _67   rate 0.003  rule  34.37 dB   learned  33.42 dB   -0.95
+harbor   _50   rate 0.0    rule  35.20 dB   learned  32.93 dB   -2.27
+harbor   _50   rate 0.003  rule  33.07 dB   learned  32.13 dB   -0.94
+round 2: 81000 pixels, loss 0.011106
+step    1  loss 0.010481  |g| 1.89e-03  3.7 s/step
+step    5  loss 0.009230  |g| 7.93e-04  3.8 s/step
+step   10  loss 0.009084  |g| 2.54e-04  3.6 s/step
+step   15  loss 0.008904  |g| 2.80e-04  3.7 s/step
+step   20  loss 0.008890  |g| 4.62e-04  3.7 s/step
+step   25  loss 0.008771  |g| 8.44e-05  3.7 s/step
+step   30  loss 0.008738  |g| 1.76e-04  3.6 s/step
+step   35  loss 0.008691  |g| 4.82e-04  3.6 s/step
+step   40  loss 0.008659  |g| 1.85e-04  3.6 s/step
+step   45  loss 0.008634  |g| 1.76e-04  3.8 s/step
+step   50  loss 0.008661  |g| 2.15e-04  3.8 s/step
+step   55  loss 0.008541  |g| 1.89e-04  3.8 s/step
+step   60  loss 0.008506  |g| 1.57e-04  3.7 s/step
+step   65  loss 0.008468  |g| 2.35e-04  3.7 s/step
+step   70  loss 0.008448  |g| 4.44e-04  3.6 s/step
+step   75  loss 0.008432  |g| 1.28e-03  3.6 s/step
+step   80  loss 0.008507  |g| 7.23e-04  3.6 s/step
+airfield _100  rate 0.0    rule  45.90 dB   learned  46.23 dB   +0.33
+airfield _100  rate 0.003  rule  43.72 dB   learned  42.97 dB   -0.75
+airfield _67   rate 0.0    rule  43.92 dB   learned  44.17 dB   +0.25
+airfield _67   rate 0.003  rule  41.81 dB   learned  41.20 dB   -0.61
+airfield _50   rate 0.0    rule  42.24 dB   learned  42.02 dB   -0.22
+airfield _50   rate 0.003  rule  40.30 dB   learned  39.73 dB   -0.57
+harbor   _100  rate 0.0    rule  39.05 dB   learned  39.41 dB   +0.36
+harbor   _100  rate 0.003  rule  35.66 dB   learned  35.21 dB   -0.45
+harbor   _67   rate 0.0    rule  37.50 dB   learned  37.97 dB   +0.47
+harbor   _67   rate 0.003  rule  34.37 dB   learned  33.89 dB   -0.48
+harbor   _50   rate 0.0    rule  35.20 dB   learned  35.38 dB   +0.18
+harbor   _50   rate 0.003  rule  33.07 dB   learned  32.35 dB   -0.72
+round 3: 94500 pixels, loss 0.009742
+step    1  loss 0.009666  |g| 4.82e-04  3.6 s/step
+step    5  loss 0.009165  |g| 3.16e-04  4.1 s/step
+step   10  loss 0.009139  |g| 1.88e-04  3.8 s/step
+step   15  loss 0.009094  |g| 8.15e-04  3.7 s/step
+step   20  loss 0.009070  |g| 1.26e-04  3.6 s/step
+step   25  loss 0.009091  |g| 5.25e-04  3.7 s/step
+step   30  loss 0.009027  |g| 1.83e-04  3.6 s/step
+step   35  loss 0.009004  |g| 2.88e-04  4.0 s/step
+step   40  loss 0.009003  |g| 1.02e-04  3.7 s/step
+step   45  loss 0.008984  |g| 2.82e-04  3.6 s/step
+step   50  loss 0.008966  |g| 2.45e-04  3.7 s/step
+step   55  loss 0.008955  |g| 1.54e-04  3.7 s/step
+step   60  loss 0.008956  |g| 1.94e-04  3.6 s/step
+step   65  loss 0.008938  |g| 4.13e-04  3.6 s/step
+step   70  loss 0.008926  |g| 1.34e-04  3.8 s/step
+step   75  loss 0.008930  |g| 1.59e-04  3.8 s/step
+step   80  loss 0.008927  |g| 1.74e-04  3.7 s/step
+airfield _100  rate 0.0    rule  45.90 dB   learned  45.73 dB   -0.17
+airfield _100  rate 0.003  rule  43.72 dB   learned  43.90 dB   +0.18
+airfield _67   rate 0.0    rule  43.92 dB   learned  44.37 dB   +0.45
+airfield _67   rate 0.003  rule  41.81 dB   learned  42.18 dB   +0.37
+airfield _50   rate 0.0    rule  42.24 dB   learned  43.27 dB   +1.03
+airfield _50   rate 0.003  rule  40.30 dB   learned  40.86 dB   +0.56
+harbor   _100  rate 0.0    rule  39.05 dB   learned  38.48 dB   -0.57
+harbor   _100  rate 0.003  rule  35.66 dB   learned  36.01 dB   +0.35
+harbor   _67   rate 0.0    rule  37.50 dB   learned  37.25 dB   -0.25
+harbor   _67   rate 0.003  rule  34.37 dB   learned  34.08 dB   -0.29
+harbor   _50   rate 0.0    rule  35.20 dB   learned  36.05 dB   +0.85
+harbor   _50   rate 0.003  rule  33.07 dB   learned  32.93 dB   -0.14

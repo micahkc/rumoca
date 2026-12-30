@@ -1,0 +1,96 @@
+{%- set name = model_name | default("model") | sanitize %}
+{%- if solve_blocks.continuous.derivative_rhs.output_count > 0 %}
+{{ fail("unsupported-feature:continuous_states: a pixel kernel is stateless") }}
+{%- endif %}
+{%- if not algebraic and not lane_refresh %}
+{{ fail("unsupported-feature:residual_equations: a pixel kernel needs an explicit refresh") }}
+{%- endif %}
+
+// model: {{ name }}
+{% set printed_body %}
+{{ wgsl_real_power_prelude() }}
+fn rmc_nonfinite(bits: u32) -> f32 { return bitcast<f32>(bits); }
+const rumoca_p_count = {{ [1, solve.layout.p_scalars] | max }};
+const rumoca_y_count = {{ [1, solve.layout.y_scalars] | max }};
+{%- for slot_name, slot in solve.layout.bindings | dictsort %}
+{%- if slot.P is defined %}
+const rumoca_p_{{ slot_name | sanitize }} = {{ slot.P.index }};
+{%- elif slot.Y is defined %}
+const rumoca_y_{{ slot_name | sanitize }} = {{ slot.Y.index }};
+{%- endif %}
+{%- endfor %}
+
+// Invocation-private storage. The host writes `p`, calls `rumoca_evaluate`,
+// then reads `solved_y`.
+struct RumocaClock { time: f32 }
+var<private> u: RumocaClock;
+var<private> p: array<f32, rumoca_p_count>;
+var<private> solved_y: array<f32, rumoca_y_count>;
+{%- if lane_refresh %}
+{%- if lane_refresh.real_format != "binary32" %}
+{{ fail("unsupported-feature:wgsl.lane-refresh: the rows are issued in " ~ lane_refresh.real_format ~ ", and WGSL prints binary32") }}
+{%- endif %}
+{%- set workspace = solve_blocks.lanes.workspace %}
+{%- set lane_functions = dict(table=typed_pure_calls, symbols=pure_call_symbols, workspace=workspace,
+    site_ids=solve_blocks.lanes.functions.site_ids, argument_fault=solve_blocks.lanes.functions.argument_fault) %}
+{%- set has_functions = lane_functions.table.owners | length > 0 %}
+{%- if has_functions %}
+// Faulted calls in this invocation, then the first one's site and row.
+var<private> rmc_status: array<u32, 3>;
+{{ functions(lane_functions.table, "rmc_pure_", workspace.cell_bytes, lane_functions.site_ids) }}
+fn rmc_fault(work_base: u32, site: u32, row: u32) {
+    if (rmc_status[0] == 0u) {
+        rmc_status[1] = site;
+        rmc_status[2] = row;
+    }
+    rmc_status[0] += 1u;
+}
+{%- endif %}
+
+fn rmc_refresh(y_base: u32, p_base: u32, work_base: u32) {
+{%- set row = namespace(index=0) %}
+{%- for step in lane_refresh.steps %}
+{%- for program in step.rows.scalar_plan.programs %}
+    {
+{%- for op in program.ops %}
+{{ lane_op(op, lane_functions, row.index) }}
+{%- endfor %}
+    }
+{%- set row.index = row.index + 1 %}
+{%- endfor %}
+{%- endfor %}
+}
+
+// Returns the number of faulted calls in this invocation.
+fn rumoca_evaluate(time: f32) -> u32 {
+    u.time = time;
+{%- if has_functions %}
+    rmc_status[0] = 0u;
+    rmc_refresh(0u, 0u, 0u);
+    return rmc_status[0];
+{%- else %}
+    rmc_refresh(0u, 0u, 0u);
+    return 0u;
+{%- endif %}
+}
+{%- endif %}
+
+{%- if algebraic %}
+fn rumoca_evaluate(time: f32) -> u32 {
+    u.time = time;
+{%- set cfg = {"time": "u.time", "y": "solved_y[{}]", "p": "p[{}]"} %}
+{%- for program in algebraic.scalar_plan.programs %}
+{%- set ops = algebraic.fallback_programs[loop.index0] %}
+    {
+{%- for target in program.output_indices %}
+        let next_{{ loop.index0 }} = {{ render_solve_row_output_wgsl(ops, loop.index0, cfg) }};
+{%- endfor %}
+{%- for target in program.output_indices %}
+        solved_y[{{ target }}] = next_{{ loop.index0 }};
+{%- endfor %}
+    }
+{%- endfor %}
+    return 0u;
+}
+{%- endif %}
+{%- endset %}{{ real_extremum_prelude("wgsl") }}{{ printed_body }}

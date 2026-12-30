@@ -1,0 +1,9 @@
+p_count {{ [1, solve.layout.p_scalars] | max }}
+y_count {{ [1, solve.layout.y_scalars] | max }}
+{%- for slot_name, slot in solve.layout.bindings | dictsort %}
+{%- if slot.P is defined %}
+p {{ slot_name | sanitize }} {{ slot.P.index }}
+{%- elif slot.Y is defined %}
+y {{ slot_name | sanitize }} {{ slot.Y.index }}
+{%- endif %}
+{%- endfor %}

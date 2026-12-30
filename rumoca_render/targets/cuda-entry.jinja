@@ -1,0 +1,38 @@
+
+// ---------------------------------------------------------------------------
+// cuda-pixel: one thread per pixel of every camera. `inputs` holds one row of
+// RMC_PIXEL_HEAD values per camera; the kernel's real type is the image's.
+// Inputs named row, col, width and height are filled here per thread.
+#ifndef RMC_PIXEL_HEAD
+#define RMC_PIXEL_HEAD {{ [1, solve.layout.p_scalars] | max }}
+#endif
+extern "C" __global__ void rumoca_pixels(double *image, const double *inputs, int *faults,
+    int width, int height, int first, int count, int channels,
+    int slot_row, int slot_col, int slot_width, int slot_height)
+{
+    const int lane = blockIdx.x * blockDim.x + threadIdx.x;
+    if (lane >= count) {
+        return;
+    }
+    const long long pixel = (long long)first + lane;
+    const long long per_camera = (long long)width * height;
+    const long long camera = pixel / per_camera;
+    const int within = (int)(pixel - camera * per_camera);
+    double p[RMC_PIXEL_HEAD];
+    const double *base = inputs + camera * RMC_PIXEL_HEAD;
+    for (int i = 0; i < RMC_PIXEL_HEAD; ++i) {
+        p[i] = base[i];
+    }
+    if (slot_row >= 0) p[slot_row] = within / width + 1;
+    if (slot_col >= 0) p[slot_col] = within % width + 1;
+    if (slot_width >= 0) p[slot_width] = width;
+    if (slot_height >= 0) p[slot_height] = height;
+    double y[{{ [1, solve.layout.y_scalars] | max }}];
+    const int failed = {{ model_name | default("model") | sanitize }}_refresh(0.0, y, p);
+    for (int c = 0; c < channels; ++c) {
+        image[pixel * channels + c] = y[c];
+    }
+    if (failed && faults) {
+        faults[pixel] = 1;
+    }
+}

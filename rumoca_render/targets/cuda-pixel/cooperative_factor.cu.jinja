@@ -1,0 +1,155 @@
+{%- from "fmi-c-kernel.jinja" import read_only_table_storage -%}
+{% if warp_sweep|default(none) %}
+#if defined(RMC_CUDA_FACTOR_WORKER)
+// The issued sweep shares its buffers across the warp. A pivot publishes
+// every dependent value before any independent row can consume it.
+static __device__ bool {{ name }}_sweep(void* scratch, const void*, void* result, void* auxiliary) {
+    {% for buffer in plan.buffers %}
+    auto* {{ buffer.name }} = static_cast<{{ real_type() }}*>(scratch) + {{ warp_sweep[loop.index0] }}u;
+    {% if buffer.input is none %}
+    for (size_t k=threadIdx.x; k<{{ buffer.length }}u; k+=32) {{ buffer.name }}[k] = 0;
+    {% endif %}
+    {% endfor %}
+    __syncwarp();
+    {% for step in plan.body %}
+    {% if step.independent %}
+    {{ statements([step],true,true) }}
+    __syncwarp();
+    {% elif step.body[-1].independent|default(false) %}
+    {% if step.reverse %}
+    for (size_t {{ step.name }}={{ index(step.end) }}; {{ step.name }}>{{ index(step.first) }};) {
+        {{ step.name }} -= {{ step.stride }};
+    {% else %}
+    for (size_t {{ step.name }}={{ index(step.first) }}; {{ step.name }}<{{ index(step.end) }}; {{ step.name }}+={{ step.stride }}) {
+    {% endif %}
+        if (threadIdx.x == 0) {
+            {{ statements(step.body[:-1],true) }}
+        }
+        __syncwarp();
+        {{ statements(step.body[-1:],true,true) }}
+        __syncwarp();
+    }
+    {% else %}
+    if (threadIdx.x == 0) {
+        {{ statements([step],true) }}
+    }
+    __syncwarp();
+    {% endif %}
+    {% endfor %}
+    {% for buffer in plan.buffers if buffer.output is not none %}
+    {% set destination = "result" if buffer.output == 0 else "auxiliary" %}
+    if ({{ destination }}) rmc_factor_copy(static_cast<{{ real_type() }}*>({{ destination }}), {{ buffer.name }}, {{ buffer.length }}u);
+    {% endfor %}
+    return true;
+}
+static __device__ bool {{ name }}_try_warp(RmcCudaFactorWorker* worker, const void* const* inputs, void* const* outputs) {
+    {% for buffer in plan.buffers %}
+    {% if buffer.input is not none %}
+    rmc_device_copy(static_cast<{{ real_type() }}*>(worker->scratch) + {{ warp_sweep[loop.index0] }}u,
+        inputs[{{ buffer.input }}], {{ buffer.length }}u * sizeof({{ real_type() }}));
+    {% endif %}
+    {% endfor %}
+    worker->input = nullptr;
+    worker->output = outputs[0];
+    worker->auxiliary = outputs[1];
+    worker->run = {{ name }}_sweep;
+    rmc_factor_exchange(worker);
+    return worker->accepted;
+}
+#endif
+{% else %}
+{% set factor = cooperative_factor -%}
+#if defined(__CUDACC__)
+namespace {{ name }}_cooperative_tables {
+{% for table in factor.tables -%}
+{{ read_only_table_storage(true) }} size_t {{ table.name }}[] = { {{ table.values|join(", ") }} };
+{% endfor -%}
+}
+{% for phase in factor.phases -%}
+{{ device_qualifier(device) }} RMC_ALWAYS_INLINE bool {{ name }}_phase_{{ loop.index0 }}({{ real_type() }}* matrix, {{ real_type() }}* inverse, {{ real_type() }}* staged) {
+    using namespace {{ name }}_cooperative_tables;
+    (void)matrix;
+    (void)inverse;
+    (void)staged;
+{{ statements([phase.step], true, phase.parallel) }}
+    return true;
+}
+{% endfor -%}
+static __device__ bool {{ name }}_warp_phases({{ real_type() }}* matrix, {{ real_type() }}* inverse, {{ real_type() }}* staged) {
+    const unsigned lane = threadIdx.x;
+    (void)staged;
+    for (size_t k = lane; k < {{ factor.inverse_cells }}u; k += 32) inverse[k] = 0.0;
+{% if factor.staging_cells %}
+    for (size_t k = lane; k < {{ factor.staging_cells }}u; k += 32) staged[k] = 0.0;
+{% endif %}
+    __syncwarp();
+    bool accepted = true;
+{% for phase in factor.phases -%}
+    if (accepted) {
+        const bool holding = {% if not phase.parallel %}(lane != 0) || {% endif %}{{ name }}_phase_{{ loop.index0 }}(matrix, inverse, staged);
+        accepted = __all_sync(0xffffffffu, holding);
+        __syncwarp();
+    }
+{% endfor -%}
+    return accepted;
+}
+#if defined(RMC_CUDA_FACTOR_WORKER)
+static __device__ bool {{ name }}_warp_work(void* scratch, const void* input, void* factor_out, void* inverse_out) {
+    auto* matrix = static_cast<{{ real_type() }}*>(scratch);
+    auto* inverse = matrix + {{ factor.matrix_cells }}u;
+    const auto* source = static_cast<const {{ real_type() }}*>(input);
+    auto* packed = static_cast<{{ real_type() }}*>(factor_out);
+    auto* reciprocal = static_cast<{{ real_type() }}*>(inverse_out);
+    rmc_factor_copy(matrix, source, {{ factor.matrix_cells }}u);
+    if (!{{ name }}_warp_phases(matrix, inverse, inverse + {{ factor.inverse_cells }}u)) return false;
+    if (packed) {
+        rmc_factor_copy(packed, matrix, {{ factor.matrix_cells }}u);
+        __syncwarp();
+    }
+    if (reciprocal) {
+        rmc_factor_copy(reciprocal, inverse, {{ factor.inverse_cells }}u);
+    }
+    return true;
+}
+
+static __device__ bool {{ name }}_try_warp(RmcCudaFactorWorker* worker, const void* const in[], void* const out[]) {
+    worker->input = in[0];
+    worker->output = out[0];
+    worker->auxiliary = out[1];
+    worker->run = {{ name }}_warp_work;
+    rmc_factor_exchange(worker);
+    if (!worker->accepted) return false;
+    if (out[2]) *static_cast<bool*>(out[2]) = true;
+    return true;
+}
+#endif
+// One block of 32 threads per world. All four batch ranges are disjoint.
+extern "C" __global__ void {{ name }}_warp_batch(const {{ real_type() }}* input, {{ real_type() }}* packed, {{ real_type() }}* reciprocal, bool* status, int worlds) {
+    const size_t world = blockIdx.x;
+    const unsigned lane = threadIdx.x;
+    if (blockDim.x != 32 || blockDim.y != 1 || blockDim.z != 1 || gridDim.y != 1 || gridDim.z != 1 || worlds <= 0 || world >= (size_t)worlds) return;
+    const auto* input_world = input + world * {{ factor.matrix_cells }}u;
+    auto* packed_world = packed + world * {{ factor.matrix_cells }}u;
+    auto* reciprocal_world = reciprocal + world * {{ factor.inverse_cells }}u;
+    __shared__ {{ real_type() }} matrix[{{ factor.matrix_cells }}];
+    __shared__ {{ real_type() }} inverse[{{ factor.inverse_cells }}];
+{% if factor.staging_cells %}
+    __shared__ {{ real_type() }} staged[{{ factor.staging_cells }}];
+{% else %}
+    {{ real_type() }}* staged = nullptr;
+{% endif %}
+    for (size_t k = lane; k < {{ factor.matrix_cells }}u; k += 32) matrix[k] = input_world[k];
+    if (!{{ name }}_warp_phases(matrix, inverse, staged)) {
+        if (lane == 0) {
+            const void* in[] = { input_world };
+            void* out[] = { packed_world, reciprocal_world, status + world };
+            {{ name }}(in, out, true);
+        }
+        return;
+    }
+    for (size_t k = lane; k < {{ factor.matrix_cells }}u; k += 32) packed_world[k] = matrix[k];
+    for (size_t k = lane; k < {{ factor.inverse_cells }}u; k += 32) reciprocal_world[k] = inverse[k];
+    if (lane == 0) status[world] = true;
+}
+#endif
+{% endif %}

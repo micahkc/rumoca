@@ -1,0 +1,2040 @@
+#ifdef RMC_PIXEL_OUT_OF_LINE
+#define RMC_PIXEL_CALL __noinline__
+#else
+#define RMC_PIXEL_CALL
+#endif
+{%- from "fmi-typed-functions.jinja" import functions as typed_functions, function_prototypes as typed_function_prototypes, cuda_map_point %}
+{%- from "fmi-me-projection.jinja" import device_instance, device_kernel, device_assertions, binding_updates %}
+{%- from "fmi-c-kernel.jinja" import read_only_table_storage, scalar_call_literal_tables, scalar_const, ordered_primal_matrix_product %}
+{%- from "fmi-typed-arithmetic.jinja" import ctype, integer %}
+{%- macro unary(operator, arg) -%}
+{%- if operator == "Neg" -%}(-__r{{ arg }})
+{%- elif operator == "Not" -%}(__r{{ arg }} == 0.0 ? 1.0 : 0.0)
+{%- elif operator == "Abs" -%}fabs(__r{{ arg }})
+{%- elif operator == "Sign" -%}(__r{{ arg }} > 0.0 ? 1.0 : (__r{{ arg }} < 0.0 ? -1.0 : 0.0))
+{%- elif operator in ["Sqrt", "Floor", "Ceil", "Trunc", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Sinh", "Cosh", "Tanh", "Exp", "Log", "Log10"] -%}{{ operator | lower }}(__r{{ arg }})
+{%- else -%}{{ fail("unsupported-feature:scalar.unary." ~ operator) }}
+{%- endif -%}
+{%- endmacro %}
+{%- macro binary(operator, lhs, rhs) -%}
+{%- if operator == "Add" -%}(__r{{ lhs }} + __r{{ rhs }})
+{%- elif operator == "Sub" -%}(__r{{ lhs }} - __r{{ rhs }})
+{%- elif operator == "Mul" -%}(__r{{ lhs }} * __r{{ rhs }})
+{%- elif operator == "Div" -%}(__r{{ lhs }} / __r{{ rhs }})
+{%- elif operator == "Pow" -%}pow(__r{{ lhs }}, __r{{ rhs }})
+{%- elif operator == "And" -%}((__r{{ lhs }} != 0.0 && __r{{ rhs }} != 0.0) ? 1.0 : 0.0)
+{%- elif operator == "Or" -%}((__r{{ lhs }} != 0.0 || __r{{ rhs }} != 0.0) ? 1.0 : 0.0)
+{%- elif operator == "Atan2" -%}atan2(__r{{ lhs }}, __r{{ rhs }})
+{%- elif operator == "Min" -%}{{ real_extremum_name("min") }}(__r{{ lhs }}, __r{{ rhs }})
+{%- elif operator == "Max" -%}{{ real_extremum_name("max") }}(__r{{ lhs }}, __r{{ rhs }})
+{%- else -%}{{ fail("unsupported-feature:scalar.binary." ~ operator) }}
+{%- endif -%}
+{%- endmacro %}
+{%- macro compare(operator, lhs, rhs) -%}
+{%- if operator == "Lt" -%}(__r{{ lhs }} < __r{{ rhs }} ? 1.0 : 0.0)
+{%- elif operator == "Le" -%}(__r{{ lhs }} <= __r{{ rhs }} ? 1.0 : 0.0)
+{%- elif operator == "Gt" -%}(__r{{ lhs }} > __r{{ rhs }} ? 1.0 : 0.0)
+{%- elif operator == "Ge" -%}(__r{{ lhs }} >= __r{{ rhs }} ? 1.0 : 0.0)
+{%- elif operator == "Eq" -%}(__r{{ lhs }} == __r{{ rhs }} ? 1.0 : 0.0)
+{%- elif operator == "Ne" -%}(__r{{ lhs }} != __r{{ rhs }} ? 1.0 : 0.0)
+{%- else -%}{{ fail("unsupported-feature:scalar.compare." ~ operator) }}
+{%- endif -%}
+{%- endmacro %}
+{%- macro scalar_op(op, y="batch_y", out="batch_out", factor_worker=none) %}
+{#- Parameter bindings publish stores directly to batch_p. The general
+    passed-input proof assumes those stores commit after the program. #}
+{%- set pass_inputs = out != "batch_p" %}
+{%- if pass_inputs and op.passed_away|default(false) %}
+{%- elif op.kind == "Const" %}
+    const double __r{{ op.dst }} = {{ scalar_const(op) }}; (void)__r{{ op.dst }};
+{%- elif op.kind == "LoadTime" %}
+    const double __r{{ op.dst }} = time; (void)__r{{ op.dst }};
+{%- elif op.kind == "LoadY" %}
+    const double __r{{ op.dst }} = {{ y }}[{{ op.index }}]; (void)__r{{ op.dst }};
+{%- elif op.kind == "LoadP" %}
+    const double __r{{ op.dst }} = batch_p[{{ op.index }}]; (void)__r{{ op.dst }};
+{%- elif op.kind == "LoadIndexedP" %}
+    const double __r{{ op.dst }} = batch_p[{{ op.base }} + (size_t)fmin(fmax(round(__r{{ op.index_ref }}), 0.0), {{ op.count - 1 if op.count > 0 else 0 }}.0)]; (void)__r{{ op.dst }};
+{%- elif op.kind == "Move" %}
+    const double __r{{ op.dst }} = __r{{ op.src }}; (void)__r{{ op.dst }};
+{%- elif op.kind == "TensorLoad" %}
+{%- if op.lanes != 1 or op.seed_start is defined %}
+{{ fail("unsupported-feature:scalar.op.TensorLoad.directional") }}
+{%- endif %}
+{%- if not (op.borrowed_tensor_load|default(false) or op.borrowed_matrix_load|default(false)) %}
+{%- for offset in range(op.count) %}
+    const double __r{{ op.dst + offset }} = {% if op.input == "Y" %}{{ y }}{% elif op.input == "P" %}batch_p{% else %}{{ fail("unsupported-feature:scalar.op.TensorLoad.input") }}{% endif %}[{{ op.input_start + offset }}]; (void)__r{{ op.dst + offset }};
+{%- endfor %}
+{%- endif %}
+{%- elif op.kind == "MatrixMultiply" %}
+{%- if op.lanes != 1 %}
+{{ fail("unsupported-feature:scalar.op.MatrixMultiply.directional") }}
+{%- endif %}
+{%- if op.borrowed_matrix_inputs is defined %}
+    double __matrix{{ op.dst }}[{{ op.rows * op.columns }}];
+    {
+    {%- for operand in op.borrowed_matrix_inputs %}
+        const double *__in{{ loop.index0 }} = {{ y if operand.source == "Y" else "batch_p" }} + {{ operand.start }};
+    {%- endfor %}
+{{ ordered_primal_matrix_product("__matrix" ~ op.dst, "__in0", "__in1", op.rows, op.inner, op.columns) }}
+    }
+{%- for k in range(op.rows * op.columns) %}
+    const double __r{{ op.dst + k }} = __matrix{{ op.dst }}[{{ k }}]; (void)__r{{ op.dst + k }};
+{%- endfor %}
+{%- else %}
+{%- for row in range(op.rows) %}
+{%- for column in range(op.columns) %}
+    const double __r{{ op.dst + row * op.columns + column }} = {% if op.inner == 0 %}0.0{% else %}{% for inner in range(op.inner) %}__r{{ op.lhs_start + row * op.inner + inner }} * __r{{ op.rhs_start + inner * op.columns + column }}{{ " + " if not loop.last else "" }}{% endfor %}{% endif %}; (void)__r{{ op.dst + row * op.columns + column }};
+{%- endfor %}
+{%- endfor %}
+{%- endif %}
+{%- elif op.kind in ["TensorBinary", "TensorTranspose", "TensorFill", "TensorIdentity", "TensorCross", "TensorConcatenate"] and op.lanes != 1 %}
+{{ fail("unsupported-feature:scalar.op." ~ op.kind ~ ".directional") }}
+{%- elif op.kind == "TensorBinary" %}
+{%- for k in range(op.count) %}
+    const double __r{{ op.dst + k }} = {{ binary(op.operator, op.lhs_start + k * op.lhs_stride, op.rhs_start + k * op.rhs_stride) }}; (void)__r{{ op.dst + k }};
+{%- endfor %}
+{%- elif op.kind == "TensorTranspose" %}
+{%- for i in range(op.rows) %}{% for j in range(op.columns) %}{% for k in range(op.element_width) %}
+    const double __r{{ op.dst + (i * op.columns + j) * op.element_width + k }} = __r{{ op.src_start + (j * op.rows + i) * op.element_width + k }}; (void)__r{{ op.dst + (i * op.columns + j) * op.element_width + k }};
+{%- endfor %}{% endfor %}{% endfor %}
+{%- elif op.kind == "TensorFill" %}
+{%- for k in range(op.count) %}
+    const double __r{{ op.dst + k }} = __r{{ op.value_start }}; (void)__r{{ op.dst + k }};
+{%- endfor %}
+{%- elif op.kind == "TensorIdentity" %}
+{%- for i in range(op.size) %}{% for j in range(op.size) %}
+    const double __r{{ op.dst + i * op.size + j }} = {{ "1.0" if i == j else "0.0" }}; (void)__r{{ op.dst + i * op.size + j }};
+{%- endfor %}{% endfor %}
+{%- elif op.kind == "TensorCross" %}
+{%- for i in range(3) %}
+    const double __r{{ op.dst + i }} = __r{{ op.lhs_start + (i+1)%3 }} * __r{{ op.rhs_start + (i+2)%3 }} - __r{{ op.lhs_start + (i+2)%3 }} * __r{{ op.rhs_start + (i+1)%3 }}; (void)__r{{ op.dst + i }};
+{%- endfor %}
+{%- elif op.kind == "TensorConcatenate" %}
+{%- set inner = op.dimensions[op.axis + 1:] | product %}
+{%- set result_axis = op.dimensions[op.axis] %}
+{%- set concat = namespace(offset=0) %}
+{%- for source in op.sources %}
+{%- set block = source.dimensions[op.axis] * inner %}
+{%- for e in range(source.dimensions | product) %}
+    const double __r{{ op.dst + (e // block) * result_axis * inner + concat.offset * inner + e % block }} = __r{{ source.start + e }}; (void)__r{{ op.dst + (e // block) * result_axis * inner + concat.offset * inner + e % block }};
+{%- endfor %}
+{%- set concat.offset = concat.offset + source.dimensions[op.axis] %}
+{%- endfor %}
+{%- elif op.kind == "LoadFunctionConditionalCaptureRange" %}
+{%- for k in range(op.count) %}
+    const double __r{{ op.dst + k }} = __captures[{{ op.index_start + k }}]; (void)__r{{ op.dst + k }};
+{%- endfor %}
+{%- elif op.kind == "LinearSolveComponent" %}
+{{ fail("unsupported-feature:tensor.linsolve: cuda-ode has no device linear-solve ABI") }}
+{%- elif op.kind == "Unary" %}
+    const double __r{{ op.dst }} = {{ unary(op.operator, op.arg) }};
+{%- elif op.kind == "Binary" %}
+    const double __r{{ op.dst }} = {{ binary(op.operator, op.lhs, op.rhs) }};
+{%- elif op.kind == "Compare" %}
+    const double __r{{ op.dst }} = {{ compare(op.operator, op.lhs, op.rhs) }};
+{%- elif op.kind == "Select" %}
+    const double __r{{ op.dst }} = (__r{{ op.cond }} != 0.0 ? __r{{ op.if_true }} : __r{{ op.if_false }});
+{%- elif op.kind == "LoadFunctionConditionalCapture" %}
+    const double __r{{ op.dst }} = __captures[{{ op.index }}];
+{%- elif op.kind == "FunctionConditional" %}
+{%- for offset in range(op.result_count) %}
+    double __r{{ op.dst + offset }};
+{%- endfor %}
+    {
+        const double __captures[{{ [op.capture_count, 1] | max }}] = { {% for offset in range(op.capture_count) %}__r{{ op.capture_start + offset }}{{ ", " if not loop.last else "" }}{% else %}0.0{% endfor %} };
+        double __result[{{ [op.result_count, 1] | max }}];
+        int __taken = 0;
+        (void)__captures;
+{%- for arm in op.arms %}
+        if (!__taken) {
+            double __condition[1];
+            {
+                double *__out = __condition;
+{%- for child in arm.condition.ops %}
+{{ scalar_op(child, y=y, out="__out", factor_worker=factor_worker) }}
+{%- if child.dst is defined and child.dst is not none and not child.passed_away|default(false) and not (child.borrowed_tensor_load|default(false) or child.borrowed_matrix_load|default(false)) and child.kind not in ["PureCall", "PureCallObservation"] %}
+                (void)__r{{ child.dst }};
+{%- endif %}
+{%- endfor %}
+            }
+            if (__condition[0] != 0.0) {
+                double *__out = __result;
+                __taken = 1;
+{%- for child in arm.result.ops %}
+{{ scalar_op(child, y=y, out="__out", factor_worker=factor_worker) }}
+{%- if child.dst is defined and child.dst is not none and not child.passed_away|default(false) and not (child.borrowed_tensor_load|default(false) or child.borrowed_matrix_load|default(false)) and child.kind not in ["PureCall", "PureCallObservation"] %}
+                (void)__r{{ child.dst }};
+{%- endif %}
+{%- endfor %}
+            }
+        }
+{%- endfor %}
+        if (!__taken) {
+            double *__out = __result;
+{%- for child in op.fallback.ops %}
+{{ scalar_op(child, y=y, out="__out", factor_worker=factor_worker) }}
+{%- if child.dst is defined and child.dst is not none and not child.passed_away|default(false) and not (child.borrowed_tensor_load|default(false) or child.borrowed_matrix_load|default(false)) and child.kind not in ["PureCall", "PureCallObservation"] %}
+            (void)__r{{ child.dst }};
+{%- endif %}
+{%- endfor %}
+        }
+{%- for offset in range(op.result_count) %}
+        __r{{ op.dst + offset }} = __result[{{ offset }}];
+        (void)__r{{ op.dst + offset }};
+{%- endfor %}
+    }
+{%- elif op.kind == "PureCall" or op.kind == "PureCallObservation" %}
+{%- set functions = solve_blocks.lanes.functions %}
+{%- set shape = functions.shapes[op.owner] %}
+{%- set observe = op.kind == "PureCallObservation" %}
+{%- set result_count = op.predicate_outputs | length if observe else shape.outputs %}
+{%- set demand = op.call_demand|default(none) %}
+{%- set boolean = op.boolean_call|default(none) %}
+{%- set packed = fmi_packed_scalar_callee(op.packed_call, demand, boolean) if op.packed_call is defined else none %}
+{%- set entry = lane_call_entry(op.owner, observe, result_count, demand, {"boolean": boolean, "packed": packed, "literals": op.packed_call|default(none)}) %}
+{%- if entry is none %}{{ fail("unsupported-feature:typed lane call has no linked entry") }}{% endif %}
+{%- set published = entry.published %}
+{%- set integer_inputs = entry.integer_inputs|default(none) %}
+{%- set retained = op.retained_call_result|default(none) %}
+{%- set literal = shape.literal_result|default(none) if not observe else none %}
+{%- if literal %}
+{%- if retained is not none %}
+    const double *const __call_result_{{ retained }} = {{ literal.symbol }};
+{%- endif %}
+{%- for first, end in published %}{%- for offset in range(first, end) %}
+    const double __r{{ op.dst + offset }} = {{ literal.symbol }}[{{ offset }}];
+    (void)__r{{ op.dst + offset }};
+{%- endfor %}{%- endfor %}
+{%- else %}
+{%- set ranged_result = (retained is not none or result_count >= 32) and published|length > 0 %}
+{%- if retained is not none %}
+    double __call_result_{{ retained }}[{{ result_count }}];
+{%- endif %}
+{%- for first, end in published %}{%- for offset in range(first, end) %}
+    double __r{{ op.dst + offset }};
+{%- endfor %}{%- endfor %}
+    {
+{%- if pass_inputs %}{{ scalar_call_literal_tables(op, device=true) }}{% endif %}
+{%- for width in shape.inputs %}
+{%- set start = op.input_starts[loop.index0] %}
+{%- set borrowed = (op.borrowed_call_inputs|default([]))[loop.index0]|default(none) %}
+{%- set result_view = (op.borrowed_call_results|default([]))[loop.index0]|default(none) %}
+{%- set source = (op.passed_inputs|default([]))[loop.index0]|default(none) if pass_inputs else none %}
+{%- set coordinate = (op.lane_coordinate_inputs|default([]))[loop.index0]|default(none) if pass_inputs else none %}
+{%- if integer_inputs and integer_inputs[loop.index0] is defined %}
+        const double *__in{{ loop.index0 }} = NULL;
+{%- elif result_view %}
+        const double *__in{{ loop.index0 }} = __call_result_{{ result_view.producer }} + {{ result_view.offset }};
+{%- elif borrowed %}
+        const double *__in{{ loop.index0 }} = {% if borrowed.source == "P" %}batch_p{% elif borrowed.source == "Y" %}{{ y }}{% else %}{{ fail("unsupported-feature:scalar.op.TensorLoad.input") }}{% endif %} + {{ borrowed.start }};
+{%- elif coordinate is not none %}
+        const double *__in{{ loop.index0 }} = {{ y }} + {{ coordinate }};
+{%- elif source and source.parameters is defined %}
+        const double *__in{{ loop.index0 }} = batch_p + {{ source.parameters }};
+{%- elif source and source.coordinates is defined %}
+        const double *__in{{ loop.index0 }} = {{ y }} + {{ source.coordinates }};
+{%- elif source and source.constants is defined %}
+        const double *__in{{ loop.index0 }} = {{ source.constants }};
+{%- elif source and source.zeros is defined %}
+        {{ read_only_table_storage(true) }} double __in{{ loop.index0 }}[{{ source.zeros }}] = {0.0};
+{%- else %}
+        const double __in{{ loop.index0 }}[{{ width if width > 0 else 1 }}] = { {% for offset in range(width) %}__r{{ start + offset }}{{ ", " if not loop.last else "" }}{% else %}0.0{% endfor %} };
+{%- endif %}
+{%- endfor %}
+        const double *__inputs[{{ shape.inputs | length if shape.inputs | length > 0 else 1 }}] = { {% for width in shape.inputs %}__in{{ loop.index0 }}{{ ", " if not loop.last else "" }}{% else %}NULL{% endfor %} };
+{%- if integer_inputs %}
+        const void *__typed_inputs[] = { {% for width in shape.inputs %}{{ integer_inputs[loop.index0]|default("NULL") }}{{ ", " if not loop.last else "" }}{% endfor %} };
+{%- endif %}
+{%- if retained is not none %}
+        double *const __result = __call_result_{{ retained }};
+{%- else %}
+        double __result[{{ result_count if result_count > 0 else 1 }}];
+{%- endif %}
+        // A failed call (a domain error) makes the lane's results NaN, which
+        // its Newton or status check reports. An observation yields 1.0 per
+        // assertion predicate that holds and 0.0 per one that failed.
+        RmcModelAssertionContext __context = { NULL, {{ op.owner }}, 0, {{ "__result" if observe else "NULL" }}, NULL };
+        const RmcAssertionObserver __observer = {% if factor_worker %}{ &__context, false, {{ factor_worker }} }{% else %}RMC_MODEL_OBSERVER(&__context){% endif %};
+        RMC_TYPED_LANE_FRAME({{ "lane_index" if factor_worker else "RUMOCA_LANE_INDEX" }})
+        const int __status = {{ entry.symbol }}{{ "_typed" if integer_inputs else "" }}(__inputs, {% if integer_inputs %}__typed_inputs, {% endif %}__result, &__observer RMC_TYPED_LANE_ROOT);
+        const bool __failed = __status != 0{% if observe %} && __status != 2{% endif %};
+        (void)__failed;
+{#- Poison the published cells only on the failure path. A select per cell
+    makes the successful path load and select the entire returned tensor. #}
+{%- if ranged_result %}
+        if (__failed) {
+{%- for first, end in published %}
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
+            for (size_t i = {{ first }}; i < {{ end }}; ++i) __result[i] = NAN;
+{%- endfor %}
+        }
+{%- endif %}
+{%- for first, end in published %}{%- for offset in range(first, end) %}
+        __r{{ op.dst + offset }} = {% if not ranged_result %}__failed ? NAN : {% endif %}__result[{{ offset }}];
+        (void)__r{{ op.dst + offset }};
+{%- endfor %}{%- endfor %}
+    }
+{%- endif %}
+{%- elif op.kind == "StoreOutput" %}
+    {{ out }}[{{ op.output_index }}] = __r{{ op.src }};
+{%- elif op.kind == "StoreOutputRange" %}
+{%- for output_index in op.output_indices %}
+    {{ out }}[{{ output_index }}] = __r{{ op.start + loop.index0 * op.stride }};
+{%- endfor %}
+{%- else %}
+{{ fail("unsupported-feature:scalar.op." ~ op.kind) }}
+{%- endif %}
+{%- endmacro %}
+{#- Every program of one scalar block, each in its own scope, its registers
+    marked used; outputs go to `out`. -#}
+{%- macro program_list(rows, y="batch_y", out="batch_out", factor_worker=none) %}
+{%- for program in rows %}
+    {
+{%- for op in program.ops %}
+{{ scalar_op(op, y=y, out=out, factor_worker=factor_worker) }}
+{%- endfor %}
+{%- for op in program.ops %}{% if op.dst is defined and op.dst is not none and not (out != "batch_p" and op.passed_away|default(false)) and not (op.borrowed_tensor_load|default(false) or op.borrowed_matrix_load|default(false)) and op.kind not in ["PureCall", "PureCallObservation"] %}
+        (void)__r{{ op.dst }};
+{%- endif %}{% endfor %}
+    }
+{%- endfor %}
+{%- endmacro %}
+{%- macro programs(block, y="batch_y", out="batch_out") %}
+{{ program_list(block.scalar_plan.programs, y=y, out=out) }}
+{%- endmacro %}
+{%- macro int_list(values) -%}
+{ {% for value in values %}{{ value }}{{ ", " if not loop.last else "" }}{% else %}0{% endfor %} }
+{%- endmacro %}
+// Generated by Rumoca.
+//
+// Readiness level 1: deterministic batched CUDA C model kernels using the
+// checked Solve-IR scalar view. Every thread evaluates one independent model
+// instance (lane) with explicit strides. Native tensor kernels require their
+// own capability and differential evidence before this target may advertise
+// them.
+
+{#- The shared projection kernel is compiled into the unit when the refresh
+    retains projection stages, the initialization has residual rows, or the
+    model retains a state manifold. -#}
+{%- set kernel_unit = me_refresh is defined and (me_refresh.blocks | length > 0 or me_refresh.init.rows > 0 or solve_blocks.state_manifold.blocks | length > 0) %}
+// NVRTC (runtime compilation) provides the math builtins but no libc headers.
+#ifndef __CUDACC_RTC__
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+{%- if kernel_unit %}
+#include <float.h>
+#include <stdbool.h>
+{%- endif %}
+#else
+typedef long long int64_t;
+typedef unsigned long long uint64_t;
+typedef unsigned int uint32_t;
+#ifndef INT64_C
+#define INT64_C(c) c##LL
+#endif
+#ifndef UINT64_C
+#define UINT64_C(c) c##ULL
+#endif
+#ifndef UINT32_C
+#define UINT32_C(c) c##U
+#endif
+#ifndef INT64_MAX
+#define INT64_MAX 9223372036854775807LL
+#endif
+#ifndef INT64_MIN
+#define INT64_MIN (-INT64_MAX - 1)
+#endif
+#ifndef NAN
+#define NAN nan("")
+#endif
+#endif
+#if defined(__CUDACC__) && !defined(__CUDACC_RTC__)
+// Generated registers are often read by only one branch; keep nvcc quiet.
+#pragma nv_diag_suppress 550
+#pragma nv_diag_suppress 177
+#endif
+#if !defined(__CUDACC__) && !defined(__noinline__)
+#define __noinline__
+#endif
+{%- set lane_functions = solve_blocks.lanes.functions %}
+{%- for symbol, cells in lane_integer_tables|default({})|items %}
+{{ read_only_table_storage(true) }} int64_t {{ symbol }}[] = { {% for cell in cells %}{{ integer(cell) }},{% endfor %} };
+{%- endfor %}
+{%- for shape in lane_functions.shapes if shape.literal_result|default(none) %}
+{{ read_only_table_storage(true) }} double {{ shape.literal_result.symbol }}[] = {
+    {{ shape.literal_result.cells|join(", ") }}
+};
+{%- endfor %}
+{%- set has_functions = typed_pure_calls is defined and typed_pure_calls.owners | length > 0 %}
+{% set printed_body %}
+{%- if lane_functions.real_bits == 32 %}
+#define RMC_FMI_CALL_REAL_BITS 32
+{%- endif %}
+{%- if has_functions and not kernel_unit %}
+{%- set lane_name = model_name | default("model") | sanitize %}
+{%- set lane_workspace = solve_blocks.lanes.workspace %}
+// Typed lane calls consume the same checked function plans as the projection kernel.
+typedef struct ModelInstance { bool assertion_failed; } ModelInstance;
+#if defined(__GNUC__) || defined(__clang__)
+#define RMC_UNUSED __attribute__((unused))
+#else
+#define RMC_UNUSED
+#endif
+#ifdef RMC_PIXEL_OUT_OF_LINE
+#define RMC_NOINLINE __noinline__
+#else
+#define RMC_NOINLINE
+#endif
+// The lane of the calling thread. Override with -D for another launch shape.
+#ifndef RUMOCA_LANE_INDEX
+#define RUMOCA_LANE_INDEX (blockIdx.x * blockDim.x + threadIdx.x)
+#endif
+// The typed functions keep their arrays in the lanes' typed workspace, not
+// on the thread's stack, so a large owner still launches: allocate
+// {{ lane_name | upper }}_TYPED_WORKSPACE_BYTES bytes per lane in device memory and pass
+// the base to `{{ lane_name }}_typed_workspace_attach` once, before any other
+// kernel. The calling scope supplies the arguments, results, and status.
+#define {{ lane_name | upper }}_TYPED_WORKSPACE_BYTES ((size_t){{ lane_workspace.call_frame_bytes }})
+__device__ unsigned char *{{ lane_name }}_typed_workspace;
+typedef struct { unsigned char *rmc_workspace; } RmcTypedLane;
+static __device__ RmcTypedLane rmc_typed_lane(size_t lane_index)
+{
+    RmcTypedLane lane = { {{ lane_name }}_typed_workspace + lane_index * {{ lane_name | upper }}_TYPED_WORKSPACE_BYTES };
+    return lane;
+}
+extern "C" __global__ void {{ lane_name }}_typed_workspace_attach(void *base)
+{
+    {{ lane_name }}_typed_workspace = (unsigned char *)base;
+}
+#define RMC_TYPED_WORKSPACE_OFFSET 0
+#ifdef RMC_PIXEL_LANE_WORKSPACE
+#define RMC_TYPED_LANE_FRAME(index) const RmcTypedLane __typed_lane = rmc_typed_lane(index); (void)__typed_lane;
+#else
+#define RMC_TYPED_LANE_FRAME(index) unsigned char __stack_workspace[{{ lane_name | upper }}_TYPED_WORKSPACE_BYTES]; const RmcTypedLane __typed_lane = { __stack_workspace }; (void)__typed_lane;
+#endif
+#define RMC_TYPED_LANE_ROOT RMC_TYPED_ROOT((&__typed_lane))
+{{ typed_function_prototypes(typed_pure_calls, device=true) }}
+{{ device_assertions(device=true) }}
+{{ typed_functions(typed_pure_calls, device=true, workspace=true) }}
+{%- for map in typed_pure_calls.cuda_maps %}
+{%- set local_body = typed_pure_calls.cuda_map_bodies[map.family|string]|default(none) %}
+{%- if local_body %}
+{%- set point_entry = "rumoca_cuda_map_point_" ~ map.family %}
+{{ cuda_map_point(local_body, point_entry) }}
+{%- else %}
+{%- set point_entry = "rumoca_pure_" ~ map.family ~ "_region_" ~ map.stage.operation ~ "_map" %}
+{%- endif %}
+// Each world supplies one packed array per captured formal input. Captures
+// are immutable. Each point owns its result. Each worker owns its workspace.
+#define {{ lane_name | upper }}_MAP_{{ map.family }}_WORKSPACE_BYTES {{ map.workspace_bytes }}u
+extern "C" __global__ __launch_bounds__({{ map.block_threads }}{% if map.min_blocks_per_sm|default(none) %}, {{ map.min_blocks_per_sm }}{% endif %})
+void {{ lane_name }}_map_{{ map.family }}_batch(
+    const void* const* inputs, {{ ctype(map.stage.result) }}* results,
+    unsigned char* workspace, int* status, unsigned worlds)
+{
+    if (blockDim.y != 1 || blockDim.z != 1 || gridDim.y != 1 || gridDim.z != 1) return;
+    const size_t lane = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t stride = (size_t)gridDim.x * blockDim.x;
+    const size_t workers = (size_t)worlds * {{ map.threads }}u;
+    for (size_t worker = lane; worker < workers; worker += stride) {
+        const size_t world = worker / {{ map.threads }}u;
+        int64_t index;
+        const void* captured[] = {
+{%- for capture in map.stage.inputs %}
+            (const {{ ctype(capture[1]) }}*)inputs[{{ capture[0] }}] + world * {{ capture[1].scalar_count }}u,
+{%- endfor %}
+            &index
+        };
+{%- if map.unroll|default(none) %}
+        #pragma unroll {{ map.unroll }}
+{%- endif %}
+        for (size_t point = worker % {{ map.threads }}u; point < {{ map.stage.points }}u; point += {{ map.threads }}u) {
+            index = {{ integer(map.stage.first) }} + (int64_t)point;
+            const size_t result = world * {{ map.stage.points }}u + point;
+            void* output[] = { results + result * {{ map.stage.result.scalar_count }}u };
+            const int failed = {{ point_entry }}(
+                captured, output, nullptr, workspace + lane * {{ map.workspace_bytes }}u);
+            if (status) status[result] = failed;
+        }
+    }
+}
+{%- endfor %}
+{%- endif %}
+#ifndef RMC_TYPED_LANE_ROOT
+#define RMC_TYPED_LANE_FRAME(index)
+#define RMC_TYPED_LANE_ROOT
+#endif
+{%- set name = model_name | default("model") | sanitize %}
+{%- set NAME = name | upper %}
+{%- set derivative = (solve_blocks.continuous.derivative_rhs_scalar or solve_blocks.continuous.derivative_rhs) %}
+{%- set nodes = derivative.nodes %}
+{%- set y_len = solve.layout.y_scalars %}
+{%- set p_len = solve.layout.p_scalars %}
+{%- set state_count = solve.solve_layout.state_scalar_count %}
+{%- set lanes = solve_blocks.lanes %}
+{#- A refresh that retains projection stages runs the shared ME projection
+    kernel, one instance per lane (SPEC_0044 ME-PROJ-001). -#}
+{%- set shared = me_refresh is defined and me_refresh.blocks | length > 0 %}
+{#- An initialization with residual rows runs the shared kernel's
+    `rmc_initialize` per lane (MLS §8.6, `settle_initialization_system`): the
+    parameter bindings and the initialization projection alternate until the
+    bindings stop changing. -#}
+{%- set shared_init = me_refresh is defined and me_refresh.init.rows > 0 %}
+{#- A retained state manifold is projected by the shared kernel after each
+    accepted step (`rmc_project_state_manifold`). -#}
+{%- set manifold = solve_blocks.state_manifold if kernel_unit and solve_blocks.state_manifold.blocks | length > 0 else none %}
+{%- set kernel = kernel_unit %}
+{#- Without scalar exact assignments or the shared kernel, the lane runs the
+    staged refresh, which holds a step for every algebraic and output slot
+    (`lane_execution::refresh_value`). -#}
+{%- set refresh_runs = assignment_refresh_runs(solve_blocks, me_refresh|default(none)) %}
+{%- set export_refresh_stages = export_refresh_stages|default(false) %}
+{%- if export_refresh_stages and (shared or not refresh_runs) %}
+{{ fail("unsupported-feature:cuda refresh stages require a checked assignment-only refresh") }}
+{%- endif %}
+{%- set factor_cells = typed_pure_calls.cooperative_scratch_cells|default(0) if has_functions and not shared else 0 %}
+{%- set map_cells = typed_pure_calls.cooperative_map_cells|default(0) if has_functions and not shared else 0 %}
+{%- set factor_scratch = [factor_cells * (4 if lane_functions.real_bits == 32 else 8), map_cells * 8] | max %}
+{%- set factor_worker = "factor_worker" if factor_scratch else none %}
+{%- set refresh_impl = name ~ ("_refresh_with_factor_worker" if factor_scratch else "_refresh") %}
+{%- set derivative_impl = name ~ ("_derivative_with_factor_worker" if factor_scratch else "_derivative_rows") %}
+{%- set ev = lanes.events %}
+{%- set delays = lanes.delays %}
+{%- set init = none if shared_init else lanes.initialization %}
+{%- set starts = lanes.start_runs %}
+{%- set nroots = ev.event_roots | length %}
+{%- set ncross = ev.crossings | length %}
+
+#define {{ NAME }}_Y_LEN {{ y_len }}
+#define {{ NAME }}_P_LEN {{ p_len }}
+#define {{ NAME }}_STATE_COUNT {{ state_count }}
+#define {{ NAME }}_EVENT_INDICATORS {{ nroots + ncross }}
+#define {{ NAME }}_TIME_EVENTS {{ ev.time_events | length }}
+#define {{ NAME }}_DELAYS {{ delays.count }}
+// Blocks of the retained state manifold. When it is not 0, launch
+// `{{ name }}_project_states_batch` after each accepted step.
+#define {{ NAME }}_MANIFOLD_BLOCKS {{ manifold.blocks | length if manifold else 0 }}
+// Passes an event iteration may take. Override with -D before compiling.
+#ifndef {{ NAME }}_EVENT_MAX_PASSES
+#define {{ NAME }}_EVENT_MAX_PASSES 32
+#endif
+
+{%- if ev.time_events | length > 0 %}
+
+#ifndef __CUDACC_RTC__
+// Static time events (host memory): stop the integrator exactly at each
+// instant and launch `{{ name }}_event_update_batch` there.
+extern "C" {
+extern const double {{ name }}_time_events[{{ ev.time_events | length }}];
+const double {{ name }}_time_events[{{ ev.time_events | length }}] = { {% for time in ev.time_events %}{{ time }}{{ ", " if not loop.last else "" }}{% endfor %} };
+}
+#endif
+{%- endif %}
+
+{%- if kernel %}
+
+// ---------------------------------------------------------------------------
+// The shared Model-Exchange projection kernel, built for the device: the
+// staged refresh plans and block projection algorithms of the linked kernel,
+// and its initialization.
+// Each lane owns one instance (its coordinate, its projection workspace and
+// its fallback counters) in a device buffer the host allocates:
+// {{ NAME }}_LANE_WORKSPACE_BYTES bytes per lane, attached once with
+// `{{ name }}_workspace_init_batch` before any other kernel is launched.
+// A lane calls only some of the kernel's entries.
+#if defined(__GNUC__) && !defined(__CUDACC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+{{ device_instance(solve, me_refresh, "rmc", views=true, settled=shared and (delays.settle_times or delays.settle_sources)) }}
+// The lane's parameter bindings, as the linked runtime applies them
+// (`SolveBindingExecution`). No discrete equation settles with them: the
+// initial event iteration settles the discrete rows after initialization.
+static __device__ rmcStatus update_discrete_equations(ModelInstance* m) { (void)m; return rmcOK; }
+{{ binding_updates(solve, me_bindings, "rmc", device=true) }}
+{{ device_kernel(solve, me_refresh, "rmc", manifold) }}
+#if defined(__GNUC__) && !defined(__CUDACC__)
+#pragma GCC diagnostic pop
+#endif
+#define {{ NAME }}_LANE_WORKSPACE_BYTES sizeof(ModelInstance)
+{%- if me_refresh.kernel or me_refresh.assign.plan.programs | length > 0 %}
+#ifndef __CUDACC_RTC__
+// A lane's projection reports (SPEC_0044 ME-PROJ-003): the kernel keeps its
+// fallbacks and faults in the {{ NAME }}_LANE_STATUS_BYTES bytes at offset
+// {{ NAME }}_LANE_STATUS_OFFSET of the lane's instance. Copy them back (for
+// instance by a pitched copy of the lane instances, pitch
+// {{ NAME }}_LANE_WORKSPACE_BYTES) and pass each copy to
+// `{{ name }}_lane_report`, which gives `sink` each report, its category
+// (`projection` for a fallback rate, `error` for a fault) and its message,
+// and answers their number. `{{ name }}_workspace_init_batch` clears them.
+#define {{ NAME }}_LANE_STATUS_OFFSET offsetof(ModelInstance, rmc_lane_status)
+#define {{ NAME }}_LANE_STATUS_BYTES sizeof(RmcLaneStatus)
+extern "C" size_t {{ name }}_lane_report(const void *status, void (*sink)(void *environment, const char *category, const char *message), void *environment)
+{
+    RmcLaneStatus copy;
+    memcpy(&copy, status, sizeof copy);
+    return rmc_lane_report(&copy, sink, environment);
+}
+#endif
+{%- endif %}
+// The lane of the calling thread. Override with -D for another launch shape.
+#ifndef RUMOCA_LANE_INDEX
+#define RUMOCA_LANE_INDEX (blockIdx.x * blockDim.x + threadIdx.x)
+#endif
+__device__ ModelInstance *{{ name }}_lane_instances;
+
+// Attach the lane instances (host-allocated device memory) and start each
+// lane's projection workspace.
+extern "C" __global__ void {{ name }}_workspace_init_batch(void *instances, int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch == 0) {
+        {{ name }}_lane_instances = (ModelInstance *)instances;
+    }
+    if (batch < batch_count) {
+        ModelInstance *m = (ModelInstance *)instances + batch;
+        m->parameters_dirty = false;
+        m->rmc_nonfinite = false;
+        m->assertion_failed = false;
+        rmc_lane_reset(m);
+    }
+}
+{%- if manifold %}
+
+// Move the accepted states of every lane back onto the retained state
+// manifold (the constraints index reduction replaced). Launch after each
+// accepted step, before the next event update or right-hand side. `status`
+// (may be null) receives, per lane, 0 or 1 when the projection failed; the
+// states of a failed lane are left as they were.
+extern "C" __global__ void {{ name }}_project_states_batch(
+    double time,
+    double *y,
+    const double *p,
+    int *status,
+    int y_stride,
+    int p_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+    ModelInstance *m = {{ name }}_lane_instances + RUMOCA_LANE_INDEX;
+    m->time = time;
+    // The lane's own arrays: the projection moves only the states, and
+    // restores them when it fails.
+    m->y = batch_y;
+    m->p = (double *)batch_p;
+    bool changed = false;
+    int failed = rmc_project_state_manifold(m, m->rmc_tol, &changed) != 0;
+    if (status) {
+        status[batch] = failed;
+    }
+}
+{%- endif %}
+{%- else %}
+#define {{ NAME }}_LANE_WORKSPACE_BYTES 0
+{%- endif %}
+
+// Algebraic refresh: settle every algebraic slot of one lane from its
+// states, parameters and time: the issued exact assignments in checked order,
+// or the staged refresh of the shared projection kernel from the lane's
+// current coordinate. Returns 0, or 1 when the refresh failed.
+{%- set fixed_points = shared and me_refresh.seed_rule != "CommittedAcceptedPoint" %}
+{%- if fixed_points %}
+// A fixed point of the refresh: an input the refresh left unchanged, bit
+// for bit. The refresh reads the time, the coordinate, the parameters, the
+// kernel tolerance and certification mode{% if me_refresh.switching %} and the active chart{% endif %} of the lane (its
+// retained factorizations and linearizations are functions of the bits
+// they are keyed by, and its fallback counts only report), so at an input
+// equal to a recorded fixed point in all of them it computes that point
+// again: it is returned without a refresh. Define
+// {{ NAME }}_NO_FIXED_POINTS to refresh every input.
+// The words are compared and copied as the kernel's word streams
+// (`rmc_same_words`, `rmc_copy_words`: 16-byte global pairs, eight in
+// flight), since a record holds the whole coordinate and parameters.
+__device__ bool {{ name }}_same_bits(const double *a, const double *b, int n)
+{
+    return rmc_same_words(a, b, (size_t)n);
+}
+
+__device__ void {{ name }}_copy_words(double *dst, const double *src, int n)
+{
+    rmc_copy_words(dst, src, (size_t)n);
+}
+
+__device__ bool {{ name }}_at_fixed_point(const ModelInstance *m, double time, const double *batch_y, const double *batch_p)
+{
+#ifdef {{ NAME }}_NO_FIXED_POINTS
+    (void)m; (void)time; (void)batch_y; (void)batch_p;
+    return false;
+#else
+    return m->rmc_fixed_valid && m->rmc_fixed_certify == m->rmc_certify
+        && {{ name }}_same_bits(&m->rmc_fixed_time, &time, 1) && {{ name }}_same_bits(&m->rmc_fixed_tol, &m->rmc_tol, 1)
+{%- if me_refresh.switching %}
+        && m->rmc_fixed_chart == m->rmc_chart
+{%- endif %}
+        && {{ name }}_same_bits(m->rmc_fixed_y, batch_y, {{ y_len }}) && {{ name }}_same_bits(m->rmc_fixed_p, batch_p, {{ p_len }});
+#endif
+}
+{%- endif %}
+
+{%- if export_refresh_stages or refresh_runs | length > 1 %}
+{%- for run in refresh_runs %}
+static __device__ RMC_PIXEL_CALL void {{ name }}_refresh_run_{{ loop.index0 }}(
+    double time, double *batch_y, const double *batch_p{% if factor_scratch %}, RmcCudaFactorWorker *factor_worker, size_t lane_index{% endif %})
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{% if factor_scratch %}    (void)factor_worker; (void)lane_index;{% endif %}
+{{ program_list(run, out="batch_y", factor_worker=factor_worker) }}
+}
+{%- endfor %}
+{%- endif %}
+
+{% if factor_scratch %}static {% endif %}__device__ RMC_PIXEL_CALL int {{ refresh_impl }}(double time, double *batch_y, const double *batch_p{% if factor_scratch %}, RmcCudaFactorWorker *factor_worker, size_t lane_index{% endif %})
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{%- if factor_scratch %}
+    (void)factor_worker;
+    (void)lane_index;
+{%- endif %}
+{%- if shared %}
+    ModelInstance *m = {{ name }}_lane_instances + RUMOCA_LANE_INDEX;
+{%- if fixed_points %}
+    if ({{ name }}_at_fixed_point(m, time, batch_y, batch_p)) {
+        return 0;
+    }
+{%- endif %}
+    m->time = time;
+    // The lane's own arrays: the refresh settles the algebraic slots in
+    // place and writes no parameter (a lane's bindings are settled).
+    m->y = batch_y;
+    m->p = (double *)batch_p;
+    m->assertion_failed = false;
+    return refresh_algebraics{{ "_plan" if me_refresh.seed_rule == "CommittedAcceptedPoint" else "" }}(m) != rmcOK || m->assertion_failed;
+{%- else %}
+{%- if export_refresh_stages or refresh_runs | length > 1 %}
+{%- for run in refresh_runs %}
+    {{ name }}_refresh_run_{{ loop.index0 }}(time, batch_y, batch_p{% if factor_scratch %}, factor_worker, lane_index{% endif %});
+{%- endfor %}
+{%- else %}
+{%- for run in refresh_runs %}
+{{ program_list(run, out="batch_y", factor_worker=factor_worker) }}
+{%- endfor %}
+{%- endif %}
+    return 0;
+{%- endif %}
+}
+{%- if factor_scratch %}
+__device__ int {{ name }}_refresh(double time, double *batch_y, const double *batch_p)
+{
+    return {{ refresh_impl }}(time, batch_y, batch_p, nullptr, RUMOCA_LANE_INDEX);
+}
+{%- endif %}
+
+{%- if fixed_points %}
+// The refresh of an event iteration, which records its input as the lane's
+// fixed point when the refresh leaves it unchanged: the derivative the
+// integrator evaluates at the accepted point after the event update then
+// finds the point settled.
+__device__ int {{ name }}_refresh_recording(double time, double *batch_y, const double *batch_p)
+{
+    ModelInstance *m = {{ name }}_lane_instances + RUMOCA_LANE_INDEX;
+    if ({{ name }}_at_fixed_point(m, time, batch_y, batch_p)) {
+        return 0;
+    }
+    m->rmc_fixed_valid = false;
+    {{ name }}_copy_words(m->rmc_fixed_y, batch_y, {{ y_len }});
+    {{ name }}_copy_words(m->rmc_fixed_p, batch_p, {{ p_len }});
+    int failed = {{ name }}_refresh(time, batch_y, batch_p);
+    if (!failed && {{ name }}_same_bits(m->rmc_fixed_y, batch_y, {{ y_len }})) {
+        m->rmc_fixed_time = time;
+        m->rmc_fixed_tol = m->rmc_tol;
+        m->rmc_fixed_certify = m->rmc_certify;
+{%- if me_refresh.switching %}
+        m->rmc_fixed_chart = m->rmc_chart;
+{%- endif %}
+        m->rmc_fixed_valid = true;
+    }
+    return failed;
+}
+{%- endif %}
+
+// The derivative rows over a settled lane.
+{% if factor_scratch %}static {% endif %}__device__ RMC_PIXEL_CALL void {{ derivative_impl }}(double time, const double *batch_y, const double *batch_p, double *batch_out{% if factor_scratch %}, RmcCudaFactorWorker *factor_worker, size_t lane_index{% endif %})
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{%- if factor_scratch %}
+    (void)factor_worker;
+    (void)lane_index;
+{%- endif %}
+    for (int i = 0; i < {{ derivative.output_count }}; ++i) {
+        batch_out[i] = 0.0;
+    }
+{%- for program in derivative.scalar_plan.programs %}
+    {
+{%- for op in program.ops %}
+{{ scalar_op(op, factor_worker=factor_worker) }}
+{%- endfor %}
+    }
+{%- endfor %}
+}
+{%- if factor_scratch %}
+__device__ void {{ name }}_derivative_rows(double time, const double *batch_y, const double *batch_p, double *batch_out)
+{
+    {{ derivative_impl }}(time, batch_y, batch_p, batch_out, nullptr, RUMOCA_LANE_INDEX);
+}
+{%- endif %}
+
+// RUMOCA_OMIT_INITIALIZATION: leave out what only initialization uses
+// (parameter and start-value initialization, start tables, bindings,
+// initialize_batch). A device build whose host initializes the lanes
+// compiles only the step kernels.
+#ifndef RUMOCA_OMIT_INITIALIZATION
+// Compute the parameters defined by other parameters in place, for each batch
+// slot of p (stride p_stride), from the base parameters already there. Launch
+// after changing any parameter, before the derivative kernel.
+extern "C" __global__ void {{ name }}_init_params_batch(
+    double *p,
+    int p_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_p = p + ((long long)batch * (long long)p_stride);
+    (void)batch_p;
+{%- set pinit = solve_blocks.parameter_initialization %}
+{%- if pinit and pinit.output_count > 0 %}
+{{ programs(pinit, out="batch_p") }}
+{%- endif %}
+}
+
+// Write the start values computed from parameters into the state slots of
+// each batch slot of y (stride y_stride); launch after init_params_batch.
+extern "C" __global__ void {{ name }}_init_state_batch(
+    const double *p,
+    double *y,
+    int p_stride,
+    int y_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    (void)batch_p;
+    (void)batch_y;
+{%- set sinit = solve_blocks.state_initialization %}
+{%- if sinit and sinit.output_count > 0 %}
+{{ programs(sinit, y="batch_y", out="batch_y") }}
+{%- endif %}
+}
+#endif  // RUMOCA_OMIT_INITIALIZATION
+
+// The derivative of the states of every lane. Only the state slots of `y`
+// are read: the algebraic slots are settled on a per-thread copy first.
+{%- if shared %}
+// The shared kernel starts its projections from that copy, so the algebraic
+// slots of `y` are the integrator's warm start (SPEC_0044 ME-PROJ-005).
+{%- endif %}
+// A model with many algebraic slots needs a large thread stack for that copy
+// (cudaDeviceSetLimit(cudaLimitStackSize, ...)); `{{ name }}_rhs_batch`
+// settles them in place instead.
+extern "C" __global__ void {{ name }}_derivative_rhs_batch(
+    double time,
+    const double *y,
+    const double *p,
+    double *out,
+    int y_stride,
+    int p_stride,
+    int out_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+
+    const double *batch_y_in = y + ((long long)batch * (long long)y_stride);
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+    double *batch_out = out + ((long long)batch * (long long)out_stride);
+{%- if refresh_runs or shared %}
+    double batch_y[{{ y_len }}];
+    for (int i = 0; i < {{ y_len }}; ++i) {
+        batch_y[i] = batch_y_in[i];
+    }
+    (void){{ name }}_refresh(time, batch_y, batch_p);
+{%- else %}
+    const double *batch_y = batch_y_in;
+{%- endif %}
+    {{ name }}_derivative_rows(time, batch_y, batch_p, batch_out);
+}
+
+// The derivative of every lane after settling its algebraic slots in place
+// in `y` (they are left there for observation). `status` (may be null)
+// receives, per lane, 1 when the refresh failed plus the number of non-finite
+// derivatives: a failed function call (a checked domain error) leaves NaN.
+extern "C" __global__ void {{ name }}_rhs_batch(
+    double time,
+    double *y,
+    const double *p,
+    double *out,
+    int *status,
+    int y_stride,
+    int p_stride,
+    int out_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+    double *batch_out = out + ((long long)batch * (long long)out_stride);
+    int failures = {{ name }}_refresh(time, batch_y, batch_p);
+    {{ name }}_derivative_rows(time, batch_y, batch_p, batch_out);
+    for (int i = 0; i < {{ state_count }}; ++i) {
+        failures += !isfinite(batch_out[i]);
+    }
+    if (status) {
+        status[batch] = failures;
+    }
+}
+
+{%- if factor_scratch %}
+#if defined(__CUDACC__)
+// Launch one 32-thread block per world. Lane zero runs the step and
+// admits the other lanes at checked independent operations.
+{% for entry in ["refresh", "rhs"] %}
+extern "C" __global__ void {{ name }}_{{ entry }}_warp_batch(
+    double time, double *y, const double *p,{% if entry == "rhs" %} double *out,{% endif %} int *status,
+    int y_stride, int p_stride,{% if entry == "rhs" %} int out_stride,{% endif %} int batch_count)
+{
+    const unsigned batch = blockIdx.x;
+    if (blockDim.x != 32 || blockDim.y != 1 || blockDim.z != 1 || gridDim.y != 1 || gridDim.z != 1
+        || batch_count <= 0 || batch >= (unsigned)batch_count) return;
+#if defined(RMC_CUDA_FACTOR_WORKER)
+    __shared__ RmcCudaFactorWorker worker;
+    __shared__ __align__(8) unsigned char scratch[{{ factor_scratch }}];
+#endif
+    if (threadIdx.x == 0) {
+#if defined(RMC_CUDA_FACTOR_WORKER)
+        worker.scratch = scratch;
+        auto* active_worker = &worker;
+#else
+        RmcCudaFactorWorker* active_worker = nullptr;
+#endif
+        double *batch_y = y + (size_t)batch * y_stride;
+        const double *batch_p = p + (size_t)batch * p_stride;
+        int failed = {{ refresh_impl }}(time, batch_y, batch_p, active_worker, batch);
+{% if entry == "rhs" %}
+        double *batch_out = out + (size_t)batch * out_stride;
+        {{ derivative_impl }}(time, batch_y, batch_p, batch_out, active_worker, batch);
+        for (int i = 0; i < {{ state_count }}; ++i) failed += !isfinite(batch_out[i]);
+{% endif %}
+        if (status) status[batch] = failed;
+#if defined(RMC_CUDA_FACTOR_WORKER)
+        worker.run = nullptr;
+        rmc_factor_exchange(&worker);
+#endif
+    } else {
+#if defined(RMC_CUDA_FACTOR_WORKER)
+        while (rmc_factor_exchange(&worker)) {}
+#endif
+    }
+}
+{% endfor %}
+#endif
+{%- endif %}
+
+{%- macro refresh_batch(symbol, refresh, stage=false, packed=false) %}
+extern "C" __global__ void {{ symbol }}(
+    double time,
+    double *y,
+    const double *p,
+    int *status,
+    int y_stride,
+    int p_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+{%- if stage %}
+    {{ refresh }}(time, batch_y, batch_p{% if packed %}, nullptr, RUMOCA_LANE_INDEX{% endif %});
+    const int failed = 0;
+{%- else %}
+    const int failed = {{ refresh }}(time, batch_y, batch_p);
+{%- endif %}
+    if (status) {
+        status[batch] = failed;
+    }
+}
+{%- endmacro %}
+
+// Settle the algebraic slots of every lane in place. `status` (may be null)
+// receives, per lane, 1 when the refresh failed.
+{{ refresh_batch(name ~ "_refresh_batch", name ~ "_refresh") }}
+{%- if export_refresh_stages %}
+{%- for run in refresh_runs %}
+{{ refresh_batch(name ~ "_refresh_stage_" ~ loop.index0, name ~ "_refresh_run_" ~ loop.index0, true, factor_scratch) }}
+{%- endfor %}
+{%- endif %}
+#ifndef RUMOCA_OMIT_INITIALIZATION
+
+{%- if starts %}
+
+// ---------------------------------------------------------------------------
+// Start values use the checked owner's repeated runs and literal payloads.
+{%- macro start_tables(owner, prefix) %}
+{%- for run in owner.runs %}
+{%- if run.kind == "literal" %}
+{{ read_only_table_storage(true) }} uint64_t {{ prefix }}_{{ loop.index0 }}[] = { {% for bits in run.bits %}UINT64_C({{ bits }}){{ ", " if not loop.last }}{% endfor %} };
+{%- endif %}
+{%- endfor %}
+{%- endmacro %}
+{%- macro copy_start_runs(owner, target, prefix) %}
+{%- for run in owner.runs %}
+    {
+{%- if run.kind == "repeat" %}
+        const uint64_t bits = UINT64_C({{ run.bits }});
+{%- endif %}
+        for (size_t i = 0; i < {{ run.count if run.kind == "repeat" else run.bits | length }}; ++i) {
+{%- if run.kind == "literal" %}
+            const uint64_t bits = {{ prefix }}_{{ loop.index0 }}[i];
+{%- endif %}
+            memcpy(&{{ target }}[{{ run.start }} + i], &bits, sizeof bits);
+        }
+    }
+{%- endfor %}
+{%- endmacro %}
+{{ start_tables(starts.y, name ~ "_start_y") }}
+{{ start_tables(starts.p, name ~ "_start_p") }}
+{%- if starts.y_names %}
+
+#ifndef __CUDACC_RTC__
+// Solver name of every y slot (host memory), for reporting.
+extern "C" {
+extern const char *const {{ name }}_y_names[{{ [starts.y_names | length, 1] | max }}];
+const char *const {{ name }}_y_names[{{ [starts.y_names | length, 1] | max }}] = {
+{%- for y_name in starts.y_names %}
+    "{{ y_name | replace("\\", "\\\\") | replace('"', '\\"') }}",
+{%- endfor %}
+};
+}
+#endif
+{%- endif %}
+
+// Copy the start values into every lane; launch first, then change any
+// parameter, then launch `{{ name }}_initialize_batch`.
+extern "C" __global__ void {{ name }}_load_starts_batch(
+    double *y,
+    double *p,
+    int y_stride,
+    int p_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+{%- if starts.y.count %}
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    {{- copy_start_runs(starts.y, "batch_y", name ~ "_start_y") }}
+{%- else %}
+    (void)y; (void)y_stride;
+{%- endif %}
+{%- if starts.p.count %}
+    double *batch_p = p + ((long long)batch * (long long)p_stride);
+    {{- copy_start_runs(starts.p, "batch_p", name ~ "_start_p") }}
+{%- else %}
+    (void)p; (void)p_stride;
+{%- endif %}
+}
+{%- endif %}
+#endif  // RUMOCA_OMIT_INITIALIZATION
+
+// ---------------------------------------------------------------------------
+// Events. Relations of the continuous rows read frozen relation memories in
+// p; they change only in `{{ name }}_event_update_batch`, which the host
+// launches at each static time event and whenever an event indicator of
+// `{{ name }}_event_indicators_batch` changes sign over a step.
+
+// The row functions below are called from several kernels and grow with the
+// model; like the refresh and the derivative rows they stay out of line, so
+// no kernel's compiled size is the sum of the rows it reaches.
+__device__ RMC_PIXEL_CALL void {{ name }}_roots(double time, const double *batch_y, const double *batch_p, double *__roots)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+    (void)__roots;
+{{ programs(ev.roots, out="__roots") }}
+}
+
+__device__ RMC_PIXEL_CALL void {{ name }}_discrete_rows(double time, const double *batch_y, const double *batch_p, double *__values)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+    (void)__values;
+{{ programs(ev.discrete, out="__values") }}
+}
+
+// Whether storing `value` over `stored` changes its bits, as the runtime
+// compares a slot it writes (a NaN that stays NaN is no change).
+__device__ int {{ name }}_changes(double stored, double value)
+{
+    unsigned long long a;
+    unsigned long long b;
+    memcpy(&a, &stored, sizeof a);
+    memcpy(&b, &value, sizeof b);
+    return a != b;
+}
+
+{%- if ev.assertions is not none %}
+static __device__ RMC_PIXEL_CALL int {{ name }}_check_assertions(
+    double time, const double *batch_y, const double *batch_p)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+    double failures[{{ ev.assertions.count }}];
+{{ programs(ev.assertions.rows, out="failures") }}
+{%- for index in ev.assertions.indices %}
+    if (!isfinite(failures[{{ index }}]) || failures[{{ index }}] > 0.5) return 1;
+{%- endfor %}
+    return 0;
+}
+
+// Check a host integrator's accepted, event-free endpoint. Settle only the
+// continuous algebraics here, retaining the event's relation and pre values.
+extern "C" __global__ void {{ name }}_check_assertions_batch(
+    double time, double *y, const double *p, int *status,
+    int y_stride, int p_stride, int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) return;
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+    status[batch] = {{ name }}_refresh(time, batch_y, batch_p)
+        || {{ name }}_check_assertions(time, batch_y, batch_p);
+}
+{%- endif %}
+
+// One event iteration at `time`: settle the algebraic slots, re-encode every
+// relation memory from its root, apply the discrete equations, and repeat
+// until nothing changes; then advance the condition memories. Returns the
+// number of passes, or -1 when the iteration did not settle, a refresh
+// failed, a root is not finite, or an error assertion failed.
+__device__ int {{ name }}_event_iterate(double time, double *batch_y, double *batch_p)
+{
+    double roots[{{ [ev.root_count, 1] | max }}];
+    double values[{{ [ev.discrete_count, 1] | max }}];
+    static const int root_index[{{ [nroots, 1] | max }}] = {{ int_list(ev.event_roots | map(attribute="root") | list) }};
+    static const int memory[{{ [nroots, 1] | max }}] = {{ int_list(ev.event_roots | map(attribute="memory") | list) }};
+    static const int zero[{{ [nroots, 1] | max }}] = {{ int_list(ev.event_roots | map(attribute="zero") | list) }};
+    (void)roots;
+    (void)values;
+    (void)root_index;
+    (void)memory;
+    (void)zero;
+    int passes = 0;
+    int settled = 0;
+    for (; passes < {{ NAME }}_EVENT_MAX_PASSES && !settled; ++passes) {
+        if ({{ name }}_refresh{{ "_recording" if fixed_points else "" }}(time, batch_y, batch_p)) {
+            return -1;
+        }
+        int changed = 0;
+{%- if nroots + ncross > 0 %}
+        {{ name }}_roots(time, batch_y, batch_p, roots);
+{%- for crossing in ev.crossings %}
+        if (!isfinite(roots[{{ crossing.root }}])) {
+            return -1;
+        }
+{%- endfor %}
+        for (int k = 0; k < {{ nroots }}; ++k) {
+            double root = roots[root_index[k]];
+            if (!isfinite(root)) {
+                return -1;
+            }
+            // The runtime's `orient_typed_root_zero` and
+            // `relation_memory_value_from_root`: a zero left unoriented
+            // encodes false.
+            if (root == 0.0) {
+                root = zero[k] > 0 ? 2.220446049250313e-16 : (zero[k] < 0 ? -2.220446049250313e-16 : root);
+            }
+            double value = root < 0.0 ? 1.0 : 0.0;
+            changed |= {{ name }}_changes(batch_p[memory[k]], value);
+            batch_p[memory[k]] = value;
+        }
+{%- endif %}
+{%- if ev.discrete_count > 0 %}
+        {{ name }}_discrete_rows(time, batch_y, batch_p, values);
+{%- for target in ev.discrete_targets %}
+{%- if not ev.discrete_memory[loop.index0] %}
+        changed |= {{ name }}_changes(batch_{{ target.column }}[{{ target.index }}], values[{{ loop.index0 }}]);
+        batch_{{ target.column }}[{{ target.index }}] = values[{{ loop.index0 }}];
+{%- endif %}
+{%- endfor %}
+{%- endif %}
+        settled = !changed;
+    }
+    // A settled pass changed nothing after its own refresh, so the slots are
+    // settled already; refresh again only after the last unsettled pass.
+    if (!settled && {{ name }}_refresh{{ "_recording" if fixed_points else "" }}(time, batch_y, batch_p)) {
+        return -1;
+    }
+{%- if ev.assertions is not none %}
+    // The action guards read the old condition memories, which are still
+    // in the lane's parameters until the event commits below.
+    if (!settled || {{ name }}_check_assertions(time, batch_y, batch_p)) return -1;
+{%- endif %}
+{%- if ev.discrete_count > 0 %}
+    {{ name }}_discrete_rows(time, batch_y, batch_p, values);
+{%- for target in ev.discrete_targets %}
+{%- if ev.discrete_memory[loop.index0] %}
+    batch_{{ target.column }}[{{ target.index }}] = values[{{ loop.index0 }}];
+{%- endif %}
+{%- endfor %}
+{%- endif %}
+    return settled ? passes : -1;
+}
+
+// The event indicators of every lane (z, stride z_stride): a sign change of
+// indicator k over a step is a state event; an exact zero is reported on its
+// relation's current side. Settles the algebraic slots of y in place.
+extern "C" __global__ void {{ name }}_event_indicators_batch(
+    double time,
+    double *y,
+    const double *p,
+    double *z,
+    int y_stride,
+    int p_stride,
+    int z_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+    double *batch_z = z + ((long long)batch * (long long)z_stride);
+    (void)batch_z;
+    (void){{ name }}_refresh(time, batch_y, batch_p);
+{%- if nroots + ncross > 0 %}
+    double roots[{{ [ev.root_count, 1] | max }}];
+    {{ name }}_roots(time, batch_y, batch_p, roots);
+{%- for event_root in ev.event_roots %}
+    {
+        double value = roots[{{ event_root.root }}];
+        if (value == 0.0) {
+{%- if event_root.zero > 0 %}
+            value = 2.220446049250313e-16;
+{%- elif event_root.zero < 0 %}
+            value = -2.220446049250313e-16;
+{%- else %}
+            value = batch_p[{{ event_root.memory }}] <= 0.5 ? 2.220446049250313e-16 : -2.220446049250313e-16;
+{%- endif %}
+        }
+        batch_z[{{ loop.index0 }}] = value;
+    }
+{%- endfor %}
+{%- for crossing in ev.crossings %}
+    {
+        double value = roots[{{ crossing.root }}];
+{%- if crossing.zero != 0 %}
+        if (value == 0.0) {
+            value = {{ "" if crossing.zero > 0 else "-" }}2.220446049250313e-16;
+        }
+{%- endif %}
+        batch_z[{{ nroots + loop.index0 }}] = value;
+    }
+{%- endfor %}
+{%- endif %}
+}
+
+// Handle an event at `time` for every lane (static time event or located
+// state event): see `{{ name }}_event_iterate`. `passes` (may be null)
+// receives the passes taken, or -1 when the iteration did not settle, a
+// refresh failed, a root is not finite, or an error assertion failed.
+extern "C" __global__ void {{ name }}_event_update_batch(
+    double time,
+    double *y,
+    double *p,
+    int *passes,
+    int y_stride,
+    int p_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    double *batch_p = p + ((long long)batch * (long long)p_stride);
+    int taken = {{ name }}_event_iterate(time, batch_y, batch_p);
+    if (passes) {
+        passes[batch] = taken;
+    }
+}
+
+{%- if ev.periodic %}
+{%- set tick = ev.periodic %}
+#ifndef __CUDACC_RTC__
+// The host dispatches one tick at each occurrence of this exact lattice.
+extern "C" const char {{ name }}_clock_schedule[] =
+    {{ tick.schedule | tojson | tojson }};
+#endif
+
+static __device__ void {{ name }}_commit_clock_pre(double *batch_p)
+{
+{%- if tick.history_copies is not none %}
+{%- for copy in tick.history_copies %}
+    for (size_t k = 0; k < {{ copy.count }}; ++k)
+        batch_p[{{ copy.destination }} + k] = batch_p[{{ copy.source }} + k];
+{%- endfor %}
+{%- else %}
+{%- for binding in tick.pre_bindings %}
+    const double pre_{{ loop.index0 }} = batch_p[{{ binding.source.P.index }}];
+{%- endfor %}
+{%- for binding in tick.pre_bindings %}
+    batch_p[{{ binding.dest_p_index }}] = pre_{{ loop.index0 }};
+{%- endfor %}
+{%- endif %}
+    (void)batch_p;
+}
+{%- endif %}
+
+{%- block cuda_periodic_execution %}
+{%- if ev.periodic %}
+{%- set tick = ev.periodic %}
+static __device__ int {{ name }}_clock_tick(double time, double *batch_y, double *batch_p)
+{
+    if ({{ name }}_refresh(time, batch_y, batch_p)) return -1;
+    double rollback[{{ tick.rollback_count }}];
+{%- for update in tick.assignments %}
+{%- for range in update.targets %}
+    for (int i = 0; i < {{ range.count }}; ++i)
+        rollback[{{ update.rollback_start + range.output_start }} + i] = batch_p[{{ range.start }} + i];
+{%- endfor %}
+{%- endfor %}
+    batch_p[{{ tick.activation }}] = 1.0;
+    bool failed = false;
+    do {
+{%- for update in tick.assignments %}
+        {
+            double next[{{ update.output_count }}];
+{{ programs(update.rows, out="next") }}
+            for (int i = 0; i < {{ update.output_count }}; ++i) failed |= !isfinite(next[i]);
+            if (failed) break;
+{%- for range in update.targets %}
+            for (int i = 0; i < {{ range.count }}; ++i)
+                batch_p[{{ range.start }} + i] = next[{{ range.output_start }} + i];
+{%- endfor %}
+        }
+{%- endfor %}
+    } while (false);
+    batch_p[{{ tick.activation }}] = 0.0;
+    const int passes = failed ? -1 : {{ name }}_event_iterate(time, batch_y, batch_p);
+    if (passes < 0) {
+{%- for update in tick.assignments %}
+{%- for range in update.targets %}
+        for (int i = 0; i < {{ range.count }}; ++i)
+            batch_p[{{ range.start }} + i] = rollback[{{ update.rollback_start + range.output_start }} + i];
+{%- endfor %}
+{%- endfor %}
+        return -1;
+    }
+    {{ name }}_commit_clock_pre(batch_p);
+    return passes;
+}
+
+extern "C" __global__ void {{ name }}_clock_tick_batch(
+    double time,
+    double *y,
+    double *p,
+    int *passes,
+    int y_stride,
+    int p_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) return;
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    double *batch_p = p + ((long long)batch * (long long)p_stride);
+    int taken = {{ name }}_clock_tick(time, batch_y, batch_p);
+    if (passes) passes[batch] = taken;
+}
+{%- endif %}
+{%- endblock %}
+
+#ifndef RUMOCA_OMIT_INITIALIZATION
+// ---------------------------------------------------------------------------
+// Initialization (MLS 8.6). Launch after `{{ name }}_load_starts_batch`
+// (and after overriding any parameter) at the start time.
+{%- if shared_init %}
+// Each lane initializes its own instance of the shared projection kernel
+// (`rmc_initialize`, the initialization `fmi3ExitInitializationMode` runs):
+// the parameter bindings and the initial equations solved for their
+// unknowns, states and `fixed = false` parameters, from the lane's start
+// values as guesses. The initial event and the algebraic refresh follow.
+// `status` (may be null) receives 0, or the sum of 1 when the initial event
+// did not settle or a refresh failed and 2 when the initialization did not
+// converge. The tolerance of the initial equations is
+// {{ NAME }}_INIT_TOLERANCE (0 takes the kernel's refresh tolerance);
+// override it with -D before compiling.
+#ifndef {{ NAME }}_INIT_TOLERANCE
+#define {{ NAME }}_INIT_TOLERANCE 0.0
+#endif
+
+__device__ RMC_PIXEL_CALL int {{ name }}_initial_projection(double time, double *batch_y, double *batch_p)
+{
+    ModelInstance *m = {{ name }}_lane_instances + RUMOCA_LANE_INDEX;
+    rmc_lane_reset(m);
+    m->time = time;
+    m->parameters_dirty = false;
+    m->rmc_nonfinite = false;
+    m->assertion_failed = false;
+    m->y = batch_y;
+    m->p = batch_p;
+    return rmc_initialize(m, {{ NAME }}_INIT_TOLERANCE) != rmcOK || m->assertion_failed;
+}
+{%- else %}
+// Parameter and start bindings, the algebraic refresh, and the initial
+// event. `status` (may be null) receives 0, or 1 when the initial event did
+// not settle or a refresh failed.
+
+{%- if init.bindings | length > 1 %}
+{%- for run in init.bindings %}
+static __device__ RMC_PIXEL_CALL void {{ name }}_binding_run{{ loop.index0 }}(double time, double *batch_y, double *batch_p)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{{ programs(run.rows, out="batch_" ~ run.column) }}
+}
+{%- endfor %}
+{%- endif %}
+
+__device__ RMC_PIXEL_CALL void {{ name }}_bindings(double time, double *batch_y, double *batch_p)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{%- for run in init.bindings %}
+{%- if init.bindings | length > 1 %}
+    {{ name }}_binding_run{{ loop.index0 }}(time, batch_y, batch_p);
+{%- else %}
+{{ programs(run.rows, out="batch_" ~ run.column) }}
+{%- endif %}
+{%- endfor %}
+}
+{%- endif %}
+
+extern "C" __global__ void {{ name }}_initialize_batch(
+    double time,
+    double *y,
+    double *p,
+    int *status,
+    int y_stride,
+    int p_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    double *batch_p = p + ((long long)batch * (long long)p_stride);
+{%- if ev.homotopy_lambda is not none %}
+    batch_p[{{ ev.homotopy_lambda }}] = 1.0;
+{%- endif %}
+{%- if ev.initial_flag is not none %}
+    batch_p[{{ ev.initial_flag }}] = 1.0;
+{%- endif %}
+{%- if shared_init %}
+    int unconverged = {{ name }}_initial_projection(time, batch_y, batch_p);
+{%- else %}
+    {{ name }}_bindings(time, batch_y, batch_p);
+{%- endif %}
+    int unsettled = {{ name }}_event_iterate(time, batch_y, batch_p) < 0;
+{%- if ev.periodic %}
+    if (!unsettled) {{ name }}_commit_clock_pre(batch_p);
+{%- endif %}
+{%- if ev.initial_flag is not none %}
+    batch_p[{{ ev.initial_flag }}] = 0.0;
+{%- endif %}
+    unsettled |= {{ name }}_refresh(time, batch_y, batch_p);
+    if (status) {
+        status[batch] = unsettled{% if shared_init %} + 2 * unconverged{% endif %};
+    }
+}
+#endif  // RUMOCA_OMIT_INITIALIZATION
+
+// ---------------------------------------------------------------------------
+// delay(): each lane keeps a ring buffer of accepted (time, source) points in
+// `history` (stride {{ NAME }}_DELAY_HISTORY_STRIDE doubles per lane). The
+// host launches `{{ name }}_delay_init_batch` once after initialization,
+// `{{ name }}_delay_apply_batch` at the time of every derivative evaluation
+// (before it), and `{{ name }}_delay_commit_batch` after every accepted step.
+// The capacity must cover the longest delay at the smallest step; override it
+// with -D{{ NAME }}_DELAY_CAPACITY=n. `history[0]` holds the number of points,
+// plus one once the ring has dropped its oldest point, and `history[1]` the
+// slot of the oldest one. After the ring, the lane keeps the last values it
+// applied from the history alone: the time, the delay time of each row{% if delays.distinct_maxima %}, the
+// maximum of each channel{% endif %} and the values, which stand until the next point.
+#ifndef {{ NAME }}_DELAY_CAPACITY
+#define {{ NAME }}_DELAY_CAPACITY 1024
+#endif
+#define {{ NAME }}_DELAY_RING (2 + {{ NAME }}_DELAY_CAPACITY * (1 + {{ NAME }}_DELAYS))
+{%- if delays.count > 0 %}
+#define {{ NAME }}_DELAY_HISTORY_STRIDE ({{ NAME }}_DELAY_RING + {{ 1 + (delays.time_group_ends | length) + delays.count * (2 if delays.distinct_maxima else 1) }})
+{%- else %}
+#define {{ NAME }}_DELAY_HISTORY_STRIDE {{ NAME }}_DELAY_RING
+{%- endif %}
+{%- if delays.count > 0 %}
+
+__device__ RMC_PIXEL_CALL void {{ name }}_delay_sources(double time, const double *batch_y, const double *batch_p, double *__sources)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{{ programs(delays.source, out="__sources") }}
+}
+
+__device__ RMC_PIXEL_CALL void {{ name }}_delay_times(double time, const double *batch_y, const double *batch_p, double *__times)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{{ programs(delays.delay_time, out="__times") }}
+}
+
+{%- if delays.distinct_maxima %}
+
+__device__ void {{ name }}_delay_maxima(double time, const double *batch_y, const double *batch_p, double *__maxima)
+{
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+{{ programs(delays.delay_max, out="__maxima") }}
+}
+{%- endif %}
+
+// The place of a query in the history's times, which the channels asking
+// at that instant share: where it falls and, between two points, the stencil
+// over the times around it. The times alone decide the points and their
+// weights, so a channel reads its own values through them.
+#define {{ NAME }}_DELAY_EMPTY 0
+#define {{ NAME }}_DELAY_FIRST 1
+#define {{ NAME }}_DELAY_LEFT 2
+#define {{ NAME }}_DELAY_NEXT 3
+#define {{ NAME }}_DELAY_BETWEEN 4
+typedef struct {
+    // EMPTY: no point. FIRST: at or before the first point. LEFT: an event's
+    // equal-time pair. NEXT: no span to the next point. BETWEEN: two points.
+    int kind;
+    // The last point is at or before the time of the read.
+    int past;
+    // A read may take the current source: no point, or none after `query`.
+    int open;
+    // FIRST: before a first point the ring dropped points before.
+    int dropped;
+    // The stencil's points, the lower one at `lower` and the next one after
+    // it: history slots, or -1 for the point (time, current source).
+    int points;
+    int lower;
+    int slot[4];
+    // The Lagrange weights of a stencil of three or four points, and the
+    // fraction of the linear form.
+    double weight[4];
+    double fraction;
+} {{ name }}_delay_place;
+
+// Place `query` in the history's times for a read at `time`. The probe wraps
+// by a subtraction: the oldest slot and the probe are both below the
+// capacity.
+__device__ void {{ name }}_delay_locate(const double *history, double time, double query, {{ name }}_delay_place *place)
+{
+    const int capacity = {{ NAME }}_DELAY_CAPACITY;
+    int count = (int)history[0];
+    int head = (int)history[1];
+    int dropped = count > capacity;
+    count = dropped ? capacity : count;
+    const double *times = history + 2;
+#define {{ NAME }}_AT(i) (head + (i) >= capacity ? head + (i) - capacity : head + (i))
+    place->kind = {{ NAME }}_DELAY_EMPTY;
+    place->past = 0;
+    place->open = count <= 0;
+    place->dropped = 0;
+    place->points = 0;
+    place->lower = 0;
+    place->fraction = 0.0;
+    if (count <= 0) {
+        return;
+    }
+    place->past = times[{{ NAME }}_AT(count - 1)] <= time;
+    if (query <= times[head]) {
+        place->kind = {{ NAME }}_DELAY_FIRST;
+        place->dropped = dropped && query < times[head];
+        place->slot[0] = head;
+        return;
+    }
+    // The first point after `query` (`partition_point`); at least one is
+    // before it.
+    int low = 0;
+    int high = count;
+    while (low < high) {
+        int middle = (low + high) / 2;
+        if (times[{{ NAME }}_AT(middle)] <= query) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    int upper = low;
+    int lower = upper - 1;
+    double lower_time = times[{{ NAME }}_AT(lower)];
+    int next_slot = upper < count ? {{ NAME }}_AT(upper) : -1;
+    double next_time = upper < count ? times[next_slot] : time;
+    place->slot[0] = {{ NAME }}_AT(lower);
+    place->slot[1] = next_slot;
+    place->open = next_slot < 0;
+    if (upper < count && next_time == lower_time) {
+        place->kind = {{ NAME }}_DELAY_LEFT;
+        return;
+    }
+    if (next_time <= lower_time) {
+        place->kind = {{ NAME }}_DELAY_NEXT;
+        return;
+    }
+    place->kind = {{ NAME }}_DELAY_BETWEEN;
+    double stencil_time[4];
+    int points = 0;
+    if (lower >= 1 && times[{{ NAME }}_AT(lower - 1)] < lower_time) {
+        place->slot[points] = {{ NAME }}_AT(lower - 1);
+        stencil_time[points++] = times[{{ NAME }}_AT(lower - 1)];
+    }
+    place->lower = points;
+    place->slot[points] = {{ NAME }}_AT(lower);
+    stencil_time[points++] = lower_time;
+    place->slot[points] = next_slot;
+    stencil_time[points++] = next_time;
+    if (upper + 1 < count && times[{{ NAME }}_AT(upper + 1)] > next_time) {
+        place->slot[points] = {{ NAME }}_AT(upper + 1);
+        stencil_time[points++] = times[{{ NAME }}_AT(upper + 1)];
+    }
+#undef {{ NAME }}_AT
+    place->points = points;
+    if (points >= 3) {
+        double distance[4];
+        for (int j = 0; j < points; ++j) {
+            distance[j] = query - stencil_time[j];
+        }
+        for (int i = 0; i < points; ++i) {
+            double weight = 1.0;
+            for (int j = 0; j < points; ++j) {
+                if (j != i) {
+                    weight *= distance[j] / (stencil_time[i] - stencil_time[j]);
+                }
+            }
+            place->weight[i] = weight;
+        }
+    }
+    double fraction = (query - lower_time) / (next_time - lower_time);
+    place->fraction = fraction < 0.0 ? 0.0 : (fraction > 1.0 ? 1.0 : fraction);
+}
+
+// The delayed value of channel `channel` (the runtime's `delayed_value`,
+// delay.rs) at the place of its query: the current source `current` for a
+// zero delay; before the history, its first point, or NaN once the ring has
+// dropped the points the query needs; the left point for a discrete source
+// or an event's equal-time pair; otherwise, between the bracketing points (the
+// last one and (time, current) past the history), the cubic or quadratic
+// Lagrange stencil over them and one neighbour on each side across strictly
+// increasing times, or linear interpolation when it has fewer than three
+// finite points.
+__device__ double {{ name }}_delay_read(const double *history, int channel, double delay_time, double current, int discrete, const {{ name }}_delay_place *place)
+{
+    const int capacity = {{ NAME }}_DELAY_CAPACITY;
+    const double *values = history + 2 + (long long)capacity * (long long)(1 + channel);
+    if (place->kind == {{ NAME }}_DELAY_EMPTY || (delay_time == 0.0 && place->past)) {
+        return current;
+    }
+    if (place->kind == {{ NAME }}_DELAY_FIRST) {
+        return place->dropped ? NAN : values[place->slot[0]];
+    }
+    if (discrete || place->kind == {{ NAME }}_DELAY_LEFT) {
+        return values[place->slot[place->lower]];
+    }
+    if (place->kind == {{ NAME }}_DELAY_NEXT) {
+        return place->slot[1] < 0 ? current : values[place->slot[1]];
+    }
+    // Zeroed so that a compiler that cannot bound `place->points` sees every
+    // read of `point` initialized; the loop sets every point the place uses.
+    double point[4] = {0.0, 0.0, 0.0, 0.0};
+    for (int i = 0; i < place->points; ++i) {
+        point[i] = place->slot[i] < 0 ? current : values[place->slot[i]];
+    }
+    double lower_value = point[place->lower];
+    double next_value = point[place->lower + 1];
+    if (place->points >= 3) {
+        // Offsets from the lower point, so that a constant run reads back
+        // exactly.
+        int finite = 1;
+        double offset = -0.0;
+        for (int i = 0; i < place->points; ++i) {
+            finite = finite && isfinite(point[i]);
+            offset += place->weight[i] * (point[i] - lower_value);
+        }
+        double value = lower_value + offset;
+        if (finite && isfinite(value)) {
+            return value;
+        }
+    }
+    return lower_value + place->fraction * (next_value - lower_value);
+}
+
+// Whether `{{ name }}_delay_read` reads the current source of a channel at
+// `time`: a zero delay, an empty history, or a query at or past its last
+// point.
+__device__ int {{ name }}_delay_reads_current(const double *history, double time, double delay_time)
+{
+    const int capacity = {{ NAME }}_DELAY_CAPACITY;
+    int count = (int)history[0];
+    count = count > capacity ? capacity : count;
+    int head = (int)history[1];
+    return count <= 0 || delay_time == 0.0 || time - delay_time >= history[2 + (head + count - 1) % capacity];
+}
+
+{%- if delays.settle_times or delays.settle_sources %}
+
+// The lane's coordinate with its algebraic slots settled, for the delay rows
+// that read them: a settled copy of `batch_y`, {% if shared %}held by the lane's kernel
+// instance (`scratch` is unused){% else %}in `scratch`{% endif %}.
+__device__ const double *{{ name }}_delay_settle(double time, const double *batch_y, const double *batch_p, double *scratch)
+{
+{%- if shared %}
+    (void)scratch;
+    scratch = ({{ name }}_lane_instances + RUMOCA_LANE_INDEX)->rmc_settled_y;
+{%- endif %}
+    for (int i = 0; i < {{ y_len }}; ++i) {
+        scratch[i] = batch_y[i];
+    }
+    (void){{ name }}_refresh(time, scratch, batch_p);
+    return scratch;
+}
+{%- endif %}
+
+__device__ void {{ name }}_delay_append(double *history, double time, const double *sources)
+{
+    const int capacity = {{ NAME }}_DELAY_CAPACITY;
+    int count = (int)history[0];
+    int head = (int)history[1];
+    int dropped = count > capacity;
+    count = dropped ? capacity : count;
+    if (count == capacity) {
+        head = (head + 1) % capacity;
+        count -= 1;
+        dropped = 1;
+    }
+    int slot = (head + count) % capacity;
+    history[2 + slot] = time;
+    for (int channel = 0; channel < {{ delays.count }}; ++channel) {
+        history[2 + (long long)capacity * (long long)(1 + channel) + slot] = sources[channel];
+    }
+    // The values the lane kept were read before this point.
+    history[{{ NAME }}_DELAY_RING] = NAN;
+    history[0] = (double)(count + 1 + dropped);
+    history[1] = (double)head;
+}
+{%- endif %}
+
+// Start every delay history at `time` from the initialized lane: the value
+// before the start time is the source's start value.
+extern "C" __global__ void {{ name }}_delay_init_batch(
+    double time,
+    double *y,
+    double *p,
+    double *history,
+    int y_stride,
+    int p_stride,
+    int history_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    double *batch_p = p + ((long long)batch * (long long)p_stride);
+    double *batch_history = history + ((long long)batch * (long long)history_stride);
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+    (void)batch_history;
+{%- if delays.count > 0 %}
+    batch_history[0] = 0.0;
+    batch_history[1] = 0.0;
+    static const int value_parameter[{{ delays.count }}] = {{ int_list(delays.value_parameters) }};
+    double sources[{{ delays.count }}];
+    // The delayed values feed the rows their sources read: settle the
+    // start-time fixed point a few times.
+    for (int pass = 0; pass < 4; ++pass) {
+        (void){{ name }}_refresh(time, batch_y, batch_p);
+        {{ name }}_delay_sources(time, batch_y, batch_p, sources);
+        int changed = 0;
+        for (int channel = 0; channel < {{ delays.count }}; ++channel) {
+            changed |= {{ name }}_changes(batch_p[value_parameter[channel]], sources[channel]);
+            batch_p[value_parameter[channel]] = sources[channel];
+        }
+        if (!changed) {
+            break;
+        }
+    }
+    (void){{ name }}_refresh(time, batch_y, batch_p);
+    {{ name }}_delay_sources(time, batch_y, batch_p, sources);
+    {{ name }}_delay_append(batch_history, time, sources);
+{%- endif %}
+}
+
+// Write every delayed value at `time` into its parameter slot, or NaN for a
+// delay time outside [0, delayMax]. Values read from the history alone are
+// kept in it: a launch at the same time and delay times before the next
+// point, such as the evaluations of one step, writes them again.
+extern "C" __global__ void {{ name }}_delay_apply_batch(
+    double time,
+    const double *y,
+    double *p,
+    double *history,
+    int y_stride,
+    int p_stride,
+    int history_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    const double *batch_y = y + ((long long)batch * (long long)y_stride);
+    double *batch_p = p + ((long long)batch * (long long)p_stride);
+    double *batch_history = history + ((long long)batch * (long long)history_stride);
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+    (void)batch_history;
+{%- if delays.count > 0 %}
+    static const int value_parameter[{{ delays.count }}] = {{ int_list(delays.value_parameters) }};
+    static const int discrete[{{ delays.count }}] = {{ int_list(delays.discrete) }};
+    // The channels in groups of one delay-time row, which ask at one instant:
+    // group `g` ends before `group_end[g]` in `member`.
+    static const int member[{{ delays.count }}] = {{ int_list(delays.time_members) }};
+    static const int group_end[{{ delays.time_group_ends | length }}] = {{ int_list(delays.time_group_ends) }};
+    double delay_time[{{ delays.count }}];
+{%- if delays.distinct_maxima %}
+    double delay_max[{{ delays.count }}];
+{%- endif %}
+    double sources[{{ delays.count }}];
+    // Rows that read algebraic slots read them settled; the sources are read
+    // only when a channel needs its current value.
+    const double *view = batch_y;
+{%- if (delays.settle_times or delays.settle_sources) and shared %}
+    double *scratch = 0;
+{%- elif delays.settle_times or delays.settle_sources %}
+    double scratch[{{ [y_len, 1] | max }}];
+{%- endif %}
+{%- if delays.settle_times %}
+    view = {{ name }}_delay_settle(time, batch_y, batch_p, scratch);
+{%- endif %}
+    {{ name }}_delay_times(time, view, batch_p, delay_time);
+{%- if delays.distinct_maxima %}
+    {{ name }}_delay_maxima(time, view, batch_p, delay_max);
+{%- endif %}
+    // The kept time, then the delay time of each group{% if delays.distinct_maxima %}, the maximum of each
+    // channel{% endif %} and the value of each channel.
+    double *kept = batch_history + {{ NAME }}_DELAY_RING;
+    double *kept_value = kept + {{ 1 + (delays.time_group_ends | length) }};
+    int same = kept[0] == time;
+    for (int group = 0, first = 0; same && group < {{ delays.time_group_ends | length }}; first = group_end[group++]) {
+        same = kept[1 + group] == delay_time[member[first]];
+    }
+{%- if delays.distinct_maxima %}
+    for (int channel = 0; same && channel < {{ delays.count }}; ++channel) {
+        same = kept_value[{{ delays.count }} + channel] == delay_max[channel];
+    }
+{%- endif %}
+    if (same) {
+        for (int channel = 0; channel < {{ delays.count }}; ++channel) {
+            batch_p[value_parameter[channel]] = kept_value[channel];
+        }
+        return;
+    }
+{%- if delays.settle_sources and not delays.settle_times %}
+    int current = 0;
+    for (int group = 0, first = 0; group < {{ delays.time_group_ends | length }}; first = group_end[group++]) {
+        current |= {{ name }}_delay_reads_current(batch_history, time, delay_time[member[first]]);
+    }
+    if (current) {
+        view = {{ name }}_delay_settle(time, batch_y, batch_p, scratch);
+    }
+{%- endif %}
+    {{ name }}_delay_sources(time, view, batch_p, sources);
+    // A group asking at one of the last four instants placed takes that
+    // place in the history's times: the groups of a few delay times often
+    // alternate.
+    double placed[4] = {NAN, NAN, NAN, NAN};
+    {{ name }}_delay_place places[4];
+    int oldest = 0;
+    // A channel read the current source, which the next launch may change.
+    int open = 0;
+    for (int group = 0, first = 0; group < {{ delays.time_group_ends | length }}; ++group) {
+        const double delay = delay_time[member[first]];
+        // A delay time outside [0, delayMax], which the runtime refuses, has
+        // no value: the lane reads NaN, which its derivatives carry to the host.
+{%- if not delays.distinct_maxima %}
+        // Every delayMax row is its delay-time row here, so the maximum is
+        // the delay time itself.
+{%- endif %}
+        const int timed = isfinite(delay) && delay >= 0.0;
+        int place = 0;
+        if (timed) {
+            double query = time - delay;
+            if (query == placed[0]) {
+                place = 0;
+            } else if (query == placed[1]) {
+                place = 1;
+            } else if (query == placed[2]) {
+                place = 2;
+            } else if (query == placed[3]) {
+                place = 3;
+            } else {
+                place = oldest;
+                oldest = (oldest + 1) % 4;
+                {{ name }}_delay_locate(batch_history, time, query, &places[place]);
+                placed[place] = query;
+            }
+            open |= delay == 0.0 || places[place].open;
+        }
+        kept[1 + group] = delay;
+        for (; first < group_end[group]; ++first) {
+            const int channel = member[first];
+            double value = NAN;
+            if (timed{% if delays.distinct_maxima %} && isfinite(delay_max[channel]) && delay_max[channel] >= delay{% endif %}) {
+                value = {{ name }}_delay_read(batch_history, channel, delay, sources[channel], discrete[channel], &places[place]);
+            }
+            batch_p[value_parameter[channel]] = value;
+            kept_value[channel] = value;
+{%- if delays.distinct_maxima %}
+            kept_value[{{ delays.count }} + channel] = delay_max[channel];
+{%- endif %}
+        }
+    }
+    kept[0] = open ? NAN : time;
+{%- endif %}
+}
+
+// Record the accepted point at `time` (after the step that reached it, with
+// the delayed values of `time` applied).
+extern "C" __global__ void {{ name }}_delay_commit_batch(
+    double time,
+    double *y,
+    const double *p,
+    double *history,
+    int y_stride,
+    int p_stride,
+    int history_stride,
+    int batch_count)
+{
+    int batch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (batch >= batch_count) {
+        return;
+    }
+    double *batch_y = y + ((long long)batch * (long long)y_stride);
+    const double *batch_p = p + ((long long)batch * (long long)p_stride);
+    double *batch_history = history + ((long long)batch * (long long)history_stride);
+    (void)time;
+    (void)batch_y;
+    (void)batch_p;
+    (void)batch_history;
+{%- if delays.count > 0 %}
+    double sources[{{ delays.count }}];
+    (void){{ name }}_refresh(time, batch_y, batch_p);
+    {{ name }}_delay_sources(time, batch_y, batch_p, sources);
+    {{ name }}_delay_append(batch_history, time, sources);
+{%- endif %}
+}
+
+// Solve-IR derivative block inventory:
+// outputs={{ derivative.output_count }}
+// tensor_nodes={{ derivative.tensor_node_count }}
+{%- for node in nodes %}
+{%- if node.MatMul is defined %}
+// node {{ loop.index0 }}: MatMul m={{ node.MatMul.m }} k={{ node.MatMul.k }} n={{ node.MatMul.n }}
+{%- elif node.LinSolve is defined %}
+// node {{ loop.index0 }}: LinSolve n={{ node.LinSolve.n }}
+{%- elif node.ScalarPrograms is defined %}
+// node {{ loop.index0 }}: ScalarPrograms programs={{ node.ScalarPrograms.programs | length }}
+{%- endif %}
+{%- endfor %}
+{%- endset %}{{ real_extremum_prelude("cuda") }}{{ printed_body }}
+
+// ---------------------------------------------------------------------------
+// cuda-pixel: one thread per pixel of every camera. `inputs` holds one row of
+// RMC_PIXEL_HEAD values per camera; the kernel's real type is the image's.
+// Inputs named row, col, width and height are filled here per thread.
+#ifndef RMC_PIXEL_HEAD
+#define RMC_PIXEL_HEAD {{ [1, solve.layout.p_scalars] | max }}
+#endif
+extern "C" __global__ void rumoca_pixels(double *image, const double *inputs, int *faults,
+    int width, int height, int first, int count, int channels,
+    int slot_row, int slot_col, int slot_width, int slot_height)
+{
+    const int lane = blockIdx.x * blockDim.x + threadIdx.x;
+    if (lane >= count) {
+        return;
+    }
+    const long long pixel = (long long)first + lane;
+    const long long per_camera = (long long)width * height;
+    const long long camera = pixel / per_camera;
+    const int within = (int)(pixel - camera * per_camera);
+    double p[RMC_PIXEL_HEAD];
+    const double *base = inputs + camera * RMC_PIXEL_HEAD;
+    for (int i = 0; i < RMC_PIXEL_HEAD; ++i) {
+        p[i] = base[i];
+    }
+    if (slot_row >= 0) p[slot_row] = within / width + 1;
+    if (slot_col >= 0) p[slot_col] = within % width + 1;
+    if (slot_width >= 0) p[slot_width] = width;
+    if (slot_height >= 0) p[slot_height] = height;
+    double y[{{ [1, solve.layout.y_scalars] | max }}];
+    const int failed = {{ model_name | default("model") | sanitize }}_refresh(0.0, y, p);
+    for (int c = 0; c < channels; ++c) {
+        image[pixel * channels + c] = y[c];
+    }
+    if (failed && faults) {
+        faults[pixel] = 1;
+    }
+}
