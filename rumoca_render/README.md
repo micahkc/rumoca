@@ -7,6 +7,8 @@ kernel once per pixel, and presents or reads back the image. It contains no shad
 Phases 0 to 3 of `PLAN.md`, the first step of Phase 5, and from
 its section 13 stage A (worlds a model publishes, moving bodies) and the first half of stage B
 (the same kernels as batched sensor cameras on CUDA). Built against rumoca `ce473b156`.
+Also: sensor cameras over triangle scenes with gradients, and a fixed-wing flight over surveyed
+ground recorded for SLAM testing (the last two sections before the findings).
 
 ## Run
 
@@ -53,6 +55,15 @@ Differentiable cameras and sequences for SLAM (the gradient runs start 16 `rumoc
     harness/mesh_pose.py                                     # harbor: gradient check, error landscape, camera recovered by descent
     harness/slam_sequence.py                                 # TUM-layout RGB-D sequences with ground truth, scored with OpenCV odometry
 
+A fixed-wing flight over surveyed ground, recorded for SLAM (the first run downloads 540 MB of public
+imagery and elevation; the two recordings take 9 GB, and 13 GB once `flight_slam.py` has made its pinhole copy):
+
+    harness/world_terrain.py                                 # the ground kernels: CPU parity, ray march, photograph, speed
+    harness/flight_sequence.py scenes/cub_apron.flight.toml  # fly, check, render, write EuRoC and TUM layouts
+    harness/flight_view.py scenes/cub_apron.flight.toml      # watch it: the aircraft from outside and its camera, live
+    harness/orbslam3.sh                                      # fetch and build ORB-SLAM3 into out/tools (optional)
+    harness/flight_slam.py out/flight/cub_apron/real         # run ORB-SLAM3 and an OpenCV odometry, score against the truth
+
 ## Layout
 
 | Path | What it is |
@@ -70,6 +81,13 @@ Differentiable cameras and sequences for SLAM (the gradient runs start 16 `rumoc
 | `modelica/RumocaRays.mo` | Rays over triangles: the hierarchy walk, moving bodies with their own hierarchies, texture lookup, the triangle camera (`MeshSensorPixel`, one ray per pixel; `MeshSensorArea`, each pixel's area; `MeshSensorTrace`, which also reports the triangles seen). |
 | `modelica/RumocaSensors.mo` | What a sensor adds to an ideal image: repeatable noise, stereo depth error and quantization, shot and read noise. |
 | `diff/` | `sensor.py`, `mesh.py`: an image error and its gradient with respect to poses. Values from CUDA images, gradients from `rumoca sim --inspect objective-gradient`. |
+| `modelica/RumocaTerrain.mo` | Rays over a surveyed height field and its photograph, and the world camera that combines them with triangle scenery and bodies (`WorldSensorPixel`, `WorldSensorArea`, `WorldSensorTrace`). |
+| `modelica/RumocaFlight.mo` | What a flight adds to a vehicle model: gusts, an inertial unit, sensor mounts, the outputs a recording needs; `CubOverApron`. |
+| `world/` | `fetch.py`: a place's photograph and surface from public image services, on the world's grid. `terrain.py`: the kernel's tables from them. `dataset.py`: EuRoC and TUM writers. |
+| `scenes/*.world.toml`, `scenes/*.flight.toml` | A place; a flight over it with its camera, light and sensors. |
+| `modelica/RumocaOutdoor.mo`, `modelica/RumocaAirfield.mo` | The outdoor kernels (flight camera, sun's view, daylight, shadow, `SceneVertex`, `Surface` with its leaves, `Shade`, `Present`) and the Sport Cub as a live, hand-flyable model with posed control surfaces. |
+| `world/stand.py`, `world/tree_mesh.py`, `world/building_mesh.py`, `world/ground_mesh.py`, `world/cub_mesh.py`, `world/scenery.py`, `world/glb.py` | The drawn airfield from the survey: what stands on the patch (bare earth, trees, buildings), tree models, building models, the photographed ground and the scenery around it, the aircraft; glTF in and out. |
+| `scenes/cub_airfield.frame.toml`, `harness/fly.sh`, `harness/look.sh` | The live airfield's frame; fly it in a window; a still of any place in it. |
 | `learn/train.py` | Records pixels, asks rumoca for the loss gradient, applies Adam. |
 | `harness/` | `run.sh`, `parity.py`, `probe.sh`, and a hand-written WGSL baseline used only for benchmarking. `experiments/ablate.py` times the kernel with parts removed. |
 
@@ -526,17 +544,17 @@ with RANSAC), read back from the files and scored against the true path:
 
 | Sensor | Step error | Path error, RMS | Drift at the end |
 | --- | --- | --- | --- |
-| one ray per pixel, no noise | 0.043 m, 0.09 deg | 0.88 m | 3.9% |
-| pixel area, no noise | 0.028 m, 0.06 deg | 0.88 m | 4.0% |
-| pixel area, stereo depth noise and image noise | 0.028 m, 0.07 deg | 1.25 m | 5.7% |
-| pixel area, distorting lens, coefficients given | 0.030 m, 0.07 deg | 0.87 m | 3.5% |
-| pixel area, rolling shutter over half a frame, not modelled by the odometry | 0.029 m, 0.07 deg | 0.97 m | 5.0% |
+| one ray per pixel, no noise | 0.042 m, 0.09 deg | 0.86 m | 4.2% |
+| pixel area, no noise | 0.026 m, 0.06 deg | 0.78 m | 3.6% |
+| pixel area, stereo depth noise and image noise | 0.030 m, 0.07 deg | 1.46 m | 6.5% |
+| pixel area, distorting lens, coefficients given | 0.031 m, 0.07 deg | 0.88 m | 3.9% |
+| pixel area, rolling shutter over half a frame, not modelled by the odometry | 0.027 m, 0.06 deg | 0.86 m | 3.9% |
 
 Drift is from one path of 121 frames and moves by a few tenths of a percent when the images
-change in the last bit (3.65% and 3.96% for the noiseless area sensor in two runs), so only
-the larger differences mean something. Integrating the pixel's area cuts the error per step
+change in the last bit (3.6% to 4.0% for the noiseless area sensor in three runs; the
+rolling-shutter row was 5.0% in an earlier build), so only the larger differences mean something. Integrating the pixel's area cuts the error per step
 by a third. Features whose depth is read at a silhouette roughly double the drift (6% to 9%
-with them, 3.5% to 5.7% without); the scored odometry drops them. The odometry has no
+with them, 3.6% to 6.5% without); the scored odometry drops them. The odometry has no
 keyframes, map or loop closure.
 
 Upstream has SLAM in Modelica (`Rumoca.SLAM`, `Rumoca.Vision`); its tests use scenes of
@@ -555,6 +573,274 @@ on these sequences.
   from these images. A hierarchy over the bodies, and gradients with respect to a body's
   pose in a triangle scene.
 - Tracking a whole path by descent, and mapping (gradients with respect to the scene).
+
+## A flight to test SLAM on (2026-12-30)
+
+A fixed-wing aircraft with a camera and an inertial unit, flying its autopilot over real
+ground, recorded in the layouts SLAM systems already read. Three parts, each replaceable:
+the place (`scenes/*.world.toml`), the flight (a Modelica model that extends
+`RumocaFlight.Flight`), and the recording (`scenes/*.flight.toml`).
+
+### The place: surveyed ground
+
+The upstream airport world (Purdue University Airport, 337,413 triangles of real terrain
+with aerial imagery) is right from far away and too coarse from 50 m up: about 1 m per
+texel or more. `world/fetch.py` replaces 1.5 km by 1.1 km around the hangars with public survey
+data (Indiana's open imagery and elevation services), resampled on the world's own grid:
+an aerial photograph at 10 cm per texel and a surface model at 30 cm per sample that
+includes buildings, parked aircraft and cars. Resampling the photograph's 7.6 cm source to
+10 cm costs 0.7 of 255 rms; 20 cm would cost 1.6.
+
+`RumocaTerrain.mo` renders it. `terrainRay` walks a ray over the height field through a
+pyramid of maxima (integer cell indices, no stack), meeting two triangles per cell.
+`photoRadiance` reads the photograph trilinearly from a pyramid of averages chosen by the
+ray's footprint, so distant ground does not shimmer. `worldSensorPixel` combines the
+ground, the scenery's triangles outside it, moving bodies, and haze. `WorldSensorArea`
+integrates each pixel's area and exposure time as `MeshSensorArea` does, and takes the
+same lens, shutter and noise. `harness/world_terrain.py` checks it:
+
+| Check | Result |
+| --- | --- |
+| CUDA against rumoca's CPU evaluation of the same function (24x18, toy world) | same surface in every pixel; depth 5e-15 m in binary64, 4.6e-6 m in binary32 |
+| The walk against an independent 2 cm ray march in numpy (32,023 ground pixels, 12 views) | median 1.0 cm, 99.99% within 5 cm, no ground missed by either |
+| The image against the photograph, seen straight down from 12 m | 0.0004 of 255 |
+| The same from 900 m (18 texels per pixel), against a box average | mean 2.0, 99th percentile 15.8 of 255 |
+| Time, 640x480, one ray per pixel / pixel area with shadows | 7.7 ms / 69 ms |
+
+The tables hold 17.8 M heights, 31.5 M pyramid entries and 249 M photograph texels (1.0 GB
+on the device in binary32).
+
+The photograph is shown as taken: its shadows and the lean of tall buildings are baked
+in, and it is not relit. The surface is a height field, so walls are stretched photograph
+and nothing has an underside.
+
+### The flight: physics
+
+`RumocaFlight.CubOverApron` extends upstream's `Cubs2.ClosedLoopVehicle`: a 65 g Sport Cub
+as a six-degree-of-freedom body with stability-derivative aerodynamics and stall, and its
+outer-loop autopilot, here flying a six-leg circuit at 45 m. `RumocaFlight` adds what a flight needs around a vehicle:
+
+- `Gusts`: a steady wind plus turbulence with the low-altitude Dryden spectra of
+  MIL-F-8785C, as 32 sinusoids per axis with seeded phases, so a run is repeatable and
+  needs no events.
+- `InertialUnit`: a 200 Hz strapdown unit with white noise and wandering bias, at the
+  densities of the EuRoC dataset's ADIS16448.
+- `Mount`: a sensor's pose from the body's. The camera looks 60 degrees below the nose.
+- `Flight`: the outputs a recording needs (poses, rates, specific force, sensor readings).
+
+`rumoca sim` flies 400 s in about a minute. The recorded 355 s: 1,788 m, ground speed 3.3
+to 7.8 m/s, 46 to 55 m above the ground, bank up to 23 degrees, wind 1.5 m/s with gusts of
+0.14 to 0.19 m/s rms.
+
+### The recording
+
+`harness/flight_sequence.py scenes/cub_apron.flight.toml` flies the model, renders every
+frame with `WorldSensorArea` (640x480, 20 Hz, 7,098 frames) and writes one folder per sensor
+in the EuRoC MAV layout (`mav0/cam0`, `mav0/imu0`, `mav0/state_groundtruth_estimate0`, each
+with its `sensor.yaml`), with `mav0/depth0` (16-bit, 100 units per metre) and TUM lists
+(`rgb.txt`, `depth.txt`, `groundtruth.txt`) beside it, plus `camera.json` and a video.
+
+- `ideal`: a pinhole camera that reads all rows at one instant, no noise.
+- `real`: a distorting lens (k1 -0.28), rows read over 20 ms, 3 ms exposure, shot and read noise.
+
+The path closes: the aircraft passes within 4 m of where the recording began and re-flies the first legs for 78 s. Checks, all read back from the trace
+or the files:
+
+| Check | Result |
+| --- | --- |
+| Path rebuilt from the true body rates and specific forces alone, 18 windows of 10 s (50 m each) | worst 3.0 cm, 0.0015 degrees |
+| Inertial readings minus truth and bias | gyro 0.00240 rad/s, accelerometer 0.0283 m/s2 per sample: the stated densities |
+| `ideal`: depth of one frame, moved by the true poses, against the depth half a second later (2.46 M points) | median 0.03%, 99.96% within 1% |
+| `real`: the same through OpenCV's lens model (rows are read at different times) | median 0.04%, 95% within 0.23% |
+| Scale and gravity solved from the inertial file and the true camera path | scale 1.004, gravity 9.781 m/s2, 0.07 degrees from vertical |
+
+The last one tests every convention an estimator depends on at once (axes, the camera's
+mount, the clock, units). The 0.03 m/s2 missing from gravity is the unit's accelerometer
+bias: with the true bias removed it is 9.8103.
+
+### Watching it
+
+`harness/flight_view.py scenes/cub_apron.flight.toml` opens a window with two views rendered
+live by `WorldSensorPixel`: a camera following the aircraft (drawn as a moving body of the
+kernel, a stand-in model of the Cub's size) and the aircraft's own camera. Both at 640x480
+take 33 ms together on this GPU, 30 frames a second: 18 ms of rays, the rest bringing the
+image back and drawing it. Space pauses, `[` and `]` change the pace, `v` the outside view.
+
+What is live is the rendering. The flight is played back from the trace `rumoca sim` wrote,
+which it computes six times faster than the clock; nothing steps the model in time with the
+window yet, so the aircraft cannot be steered from it. The recordings are not made at this
+pace either: nine rays per pixel with shadows and files written is about 8 frames a second.
+
+### Algorithms under test
+
+`harness/flight_slam.py RECORDING` runs ORB-SLAM3 (built by `harness/orbslam3.sh`; a
+separate program, not part of this project) and a frame-to-frame odometry from OpenCV,
+and scores each path against the truth after the best fit: a similarity for one camera,
+rigid otherwise. Path error, rms, over 1,788 m; ORB-SLAM3 differs from run to run, so each
+run is listed:
+
+| Algorithm | `ideal` | `real` |
+| --- | --- | --- |
+| ORB-SLAM3, one camera | 0.39, 0.24, 0.22 m | 0.55, 0.72 m |
+| ORB-SLAM3, camera and inertial unit | 9.3 m (73% of frames), 1.4 m (94%), 0.9 m (95%) | 2.0 m (93%), 8.7 m (74%) |
+| ORB-SLAM3, color and true depth | 0.8, 2.7, 3.1 m | 2.7, 1.8 m |
+| OpenCV odometry with true depth, no map | 74 m; 399 frames without a step | 40 m; 42 frames without a step |
+
+What the recordings showed about the algorithms:
+
+- One camera is enough here: the loop is detected and closed in every run.
+- With the inertial unit, ORB-SLAM3 takes 19 to 94 s to initialize and restarts its map 6
+  to 25 times; steady flight gives its initialization little acceleration to find scale
+  from. The inertial file is not the cause (last check above).
+- ORB-SLAM3 reads a lens's distortion in its RGB-D mode and then ignores it
+  (`Settings.cc` enables it for monocular sensors only). On `real` as recorded it drifted
+  to 70 m with an 8% scale error and never reported a failure. The script hands that mode
+  images and depth resampled to a pinhole camera; the table's numbers are with that.
+- The odometry has no map and loses frames over bare concrete and grass.
+
+The runs shared the machine with each other and with other work, and ORB-SLAM3's threads
+make its result depend on timing, so differences within a row mean little.
+
+### Not done
+
+- The ground is one place and one season. Other places need their own imagery and
+  elevation services in a `world.toml`; the fetcher speaks the ArcGIS image-service
+  protocol only.
+- No gradient through the terrain camera yet. The kernel reports the cell and triangle
+  each pixel saw, which is what the per-pixel method of `diff/mesh.py` needs.
+- The sky is one color; no vignetting or automatic exposure. Terrain casts no shadow on
+  the scenery or on bodies.
+- The aircraft: no motor vibration, no gust gradient across the span, one airframe. The
+  inertial unit has no scale-factor or axis-misalignment error and no clock offset from
+  the camera.
+- No other aircraft or vehicles move in the scene, though the kernel takes moving bodies.
+
+## A live airfield to watch (2026-12-30, trees and buildings as models 2026-12-31)
+
+    harness/fly.sh                    # a window, 1920x1080; --size WxH for another
+    harness/look.sh 430 330 8 -1.2 0.35 260 shot.png    # a still of a place, no flight
+
+The Sport Cub of the SLAM flight flying its circuit over Purdue University Airport while
+you watch: the model is stepped in time with the window, every pixel is shaded by Modelica
+compiled by rumoca, and the host is the same wgpu frame graph as the other scenes. No
+engine, no hand-written shading. `out/flight/airfield/flight.mp4` is 24 s of it.
+
+The scene is meant to look real rather than to be a faithful copy. The survey says where
+things are and how big; what is drawn there is a model of such a thing: 554 trees and 34
+buildings on the patch, 10,723 trees around it.
+
+| key | does |
+| --- | --- |
+| `v` | next view: chase, orbit (drag the mouse, wheel for distance), fly-by, the aircraft's camera, over the nose |
+| `m` | hand flying on and off; off, the autopilot flies the circuit |
+| arrows | stick: Left/Right roll, Down pulls the nose up, Up pushes it down |
+| `w` `s` | throttle up and down |
+| Space, `=` `-` | pause; twice and half the pace |
+| `c` | cloud cover |
+| Escape | quit |
+
+The title bar shows frames a second, simulated time, airspeed, height, bank and throttle.
+
+### How it is put together
+
+- **Physics, live.** `modelica/RumocaAirfield.mo` extends the flight's `CubOverApron` with
+  two inputs (`manual`, `stick[4]`, wired to the upstream stabilizer's stick override), an
+  `Airframe` entity whose five link rows are the propeller and the control surfaces, posed
+  from the plant's deflections, and upstream's `Render` system. The host starts
+  `rumoca sim --serve-stdio` on it (`[world.live]` in the manifest), and each frame writes
+  the inputs that changed, asks it to advance to the window's clock and reads the poses
+  back: 1 ms a frame. A second of flight takes 76 ms to simulate.
+- **What stands on the ground.** `world/stand.py` reads the 30 cm surface model. It finds
+  the bare earth under everything (the surface opened with windows of growing size; what
+  rises above by more than terrain could is standing on it). What is raised is a tree
+  where the scenery's summer photograph is dark and green, and a building where it is not
+  and the raised part is large, at least 3 m high and even. Tops of the crown surface are
+  trees, each as tall as the surface there and as wide as the crown cells nearest it.
+  A building is cut into boxes along its own axes, parted where the roof steps; each box
+  keeps the roof's height across it (a flat roof, a ridge, an arch or a saw-tooth, as
+  surveyed) and the roof's color from the summer photograph. The scenery's own trees
+  outside the patch, which it draws as faceted blobs, are read as trees the same way.
+- **Trees.** `world/tree_mesh.py` builds five kinds, 10 m tall, at three levels of
+  detail (5,600, 950 and 160 triangles for the oak): trunk, limbs and a crown of about
+  fifty lobes, each lobe a cloud of flat cards. A place gives a tree its height, width,
+  turn and tint. The cards are not drawn whole: `Surface` paints pointed leaves on each
+  (eight across a card, each with its own tone and tilt) and the pass discards what lies
+  between them. `SceneVertex` works out, for each card, how much foliage lies between it
+  and the sun on the way out of its lobe and out of its crown, and how much sky it sees;
+  `Shade` lights a leaf by its lobe's shape, by that share of the sun, and by the light
+  that comes through it when it is seen against the sun. Trees sway; leaves flutter.
+- **Buildings.** `world/building_mesh.py` draws each box as what its size suggests: a
+  hangar (ribbed metal walls with a band of color at the foot, a standing-seam roof, a
+  six-leaf sliding door on the side that faces the most pavement), a row of T-hangars
+  (a door to every bay), or a building with panel walls and a window to every bay and
+  storey; flat roofs get a parapet, a membrane and plant. Where a building stands and the
+  shape and color of its roof are the survey's. Its walls are made up.
+- **Ground.** `world/ground_mesh.py` drapes the 10 cm photograph over the bare earth, 2.8 M
+  triangles in blocks whose spacing follows the relief, and cuts the patch's rectangle out
+  of the upstream scenery, which is drawn around it to 24 km. Two things it does to the
+  photograph. Taken with the grass dormant, it is put in the scenery's season: its tan
+  growth takes the summer photograph's color at that place and keeps its own 10 cm detail
+  (`--season photo` leaves it as photographed). And it is darkened where the trees that
+  now stand in leaf shade the ground, and at the foot of each wall. The scenery's
+  photographs are pale and blue in their shade; they are shown with more color, darker
+  middle tones and no blue in the dark (`world/scenery.py`).
+- **Aircraft.** `world/cub_mesh.py` builds the 0.62 m Sport Cub: lofted fuselage with
+  glazing, Clark Y wing with dihedral, tail, struts, undercarriage, cylinders, spinner;
+  43 k triangles, hinged parts as nodes. The propeller turning 100 times a second is not
+  drawn as blades: `Shade` draws the disc, as opaque at each radius as the blades fill it.
+- **Light** (`modelica/RumocaOutdoor.mo`, ten kernels). One function gives sunlight
+  scattered along a path through the air (Rayleigh and haze, ten steps) and it is used for
+  the sky, for the air between the eye and the ground, and for the sky a glossy surface
+  mirrors. The sun is where the photograph's shadows say it was (bearing 183, elevation 35
+  degrees, found by casting the surface's shadows and matching them). A layer of cloud
+  shades the ground under it. The aircraft's shadow is a depth map from the sun, softened
+  by how far the caster is from what it falls on. Painted surfaces are metallic-roughness
+  with sky and ground light; photographed ones are lit as level ground, so that they look
+  as photographed, and still take shadows. White balance, tone curve, vignette; jittered
+  and resolved over time with the kernels of the earlier scenes.
+
+### Measured
+
+| | |
+| --- | --- |
+| frame over the hangars, 4.9 M triangles, 1920x1080 | 8.7 ms (114 a second) |
+| the same over open ground | 7.5 ms (133 a second) |
+| 2560x1440 / 3840x2160 | 13.0 ms / 23.5 ms |
+| model step and pose read, per frame | 1.0 ms median, 3.2 ms at most |
+| start: meshes and kernels loaded, model compiled | 5.1 s |
+| building the scene from the survey (trees, buildings, ground), once | about 1 minute |
+
+Measured without a window (`harness/fly.sh --at 206 --frames 120 --out shot.png`), on the
+laptop GPU of the other results. In the window the loop costs the same, and frames wait
+for the display. Before the trees and buildings were models the same frame took 6.2 ms
+at 1080p and 17.6 ms at 4K: 4K is now under 60 a second.
+
+### The host's part
+
+Two things were added to the host for this, neither of them shading. A `[[scatter]]`
+entry draws one mesh at many places (a file of position, attitude, scale and tint), at
+the level of detail each place's distance from a scene point calls for; `instance.scale`
+is a new input source. And a raster pass may name a fragment output as `cut`: primitives
+whose material alpha is below one are drawn by a second pipeline that discards the
+fragments the kernel says to, which is how a card shows only its leaves.
+
+### Not done
+
+- **Watched by a person.** With the session unlocked the window reports 60 frames a
+  second presented at 1920x1080 (the display's rate; the loop takes 9 ms). Nobody has
+  yet watched it for what motion shows, and the key bindings were checked against the
+  model (stick signs, throttle), not by hand. A locked session takes one frame a second.
+- **Walls are invented.** Doors, windows, cladding and colors are what such buildings
+  usually have, not what these have. The control tower and other things under 30 m2 are
+  not drawn; six buildings the summer survey has and the March photograph does not stand
+  on what the photograph shows as bare ground.
+- **Vehicles and parked aircraft are paint on the ground**, as photographed.
+- **Trees cast no shadow that moves**: their shadows are darkened into the photograph for
+  the one sun, and they do not shade buildings or the aircraft. A tree changes level of
+  detail at 150 m and 500 m from the aircraft without a blend.
+- **Take-off, landing and ground contact** were not tried; the flight starts in the air.
+- The scenery's photograph beyond the patch is 0.6 to 6 m a texel and looks it from low.
+- Nothing here is differentiable or on CUDA; the SLAM cameras above are separate kernels.
 
 ## Findings for Phase 1
 

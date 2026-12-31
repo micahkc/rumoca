@@ -1,0 +1,503 @@
+# The Sport Cub over Purdue University Airport, flown as it is drawn. Every kernel is Modelica.
+#   model (rumoca sim, live) -> camera, sun's view, daylight (once) -> shadow map and its covers
+#   -> G-buffer (raster) -> shade (pixel) -> reproject -> resolve -> present
+# Run with harness/fly.sh, which builds the meshes and kernels this names.
+[frame]
+size = [1920, 1080]
+present = "color"
+orbit = "orbit"
+pause = "paused"
+speed = "speed"
+reverse_depth = true
+
+[scene]
+# Filled from the model each frame.
+aircraft = [300.0, 100.0, 45.0, 1.0, 0.0, 0.0, 0.0]
+onboard = [300.0, 100.0, 45.0, 1.0, 0.0, 0.0, 0.0]
+airspeed = 0.0
+groundSpeed = 0.0
+aboveGround = 0.0
+climb = 0.0
+bank = 0.0
+throttle = 0.0
+waypoint = 0.0
+# The pilot and the clock.
+manual = 0.0
+stick = [0.0, 0.0, 0.0, 0.45]
+paused = 0.0
+speed = 1.0
+# The eye.
+view = 0.0                # 0 behind, 1 around, 2 fly-by, 3 the onboard camera, 4 over the nose
+orbit = [0.0, 0.17, 1.55]
+ease = 0.07
+fovY = 0.80
+onboardFov = 1.0472
+near = 0.08
+# The day. The sun is where the photograph's shadows say it was (world/sun.json).
+sunDirection = [-0.0429, -0.8180, 0.5736]
+outside = [5.5, 5.5, 5.5]
+haze = 2.0e-5
+datum = 184.7
+groundColor = [0.22, 0.20, 0.15]
+photoGain = 0.62             # what a photograph's linear value is of the surface's reflectance
+clouds = [0.38, 1500.0, 950.0, 4.5, 1.6]   # share of sky, height m, size m, drift east and north m/s
+exposure = 1.0
+vignette = 0.22
+propeller = [0.127, 0.0, -0.001, 0.066]   # hub in body axes and disc radius, m (out/world/cub/cub.json)
+wind = [0.06, 0.012]          # sway of a crown 10 m up and flutter of a leaf, m
+shadowExtent = 1.0
+shadowReach = 2.0
+# Temporal accumulation.
+jitterScale = 1.0
+blend = 0.1
+blendMoving = 0.5
+sigma = 0.47
+clampWidth = 1.25
+sameSurface = 0.05
+sameMotion = 1.0
+
+[world]
+render = "render"
+[world.live]
+file = "../modelica/RumocaAirfield.mo"
+model = "RumocaAirfield.CubOverApron"
+roots = ["../modelica/RumocaSensors.mo", "../modelica/RumocaFlight.mo"]
+step = 0.005
+[world.live.scene]
+aircraft = "bodyPose"
+onboard = "cameraPose[1,*]"
+airspeed = "airspeed"
+groundSpeed = "groundSpeed"
+aboveGround = "aboveGround"
+climb = "climb"
+bank = "bank"
+throttle = "plant.thr_out"
+waypoint = "waypoint"
+[world.live.inputs]
+manual = "manual"
+stick = "stick"
+[world.mesh.1]
+file = "../out/world/cub/cub.glb"
+links = ["propeller", "aileron_left", "aileron_right", "elevator", "rudder"]
+
+[[draw]]
+mesh = "../out/world/purdue_apron/ground.glb"
+[[draw]]
+mesh = "../out/world/purdue_apron/far.glb"
+[[draw]]
+mesh = "../out/world/purdue_apron/buildings.glb"
+
+# The patch's trees, each where the survey found one and as tall and wide (world/stand.py), drawn
+# from world/tree_mesh.py's models at the level of detail their distance from the aircraft calls for.
+[[scatter]]
+meshes = ["../out/world/trees/oak_0.glb", "../out/world/trees/oak_1.glb", "../out/world/trees/oak_2.glb"]
+places = "../out/world/purdue_apron/trees_oak.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/trees/maple_0.glb", "../out/world/trees/maple_1.glb", "../out/world/trees/maple_2.glb"]
+places = "../out/world/purdue_apron/trees_maple.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/trees/ash_0.glb", "../out/world/trees/ash_1.glb", "../out/world/trees/ash_2.glb"]
+places = "../out/world/purdue_apron/trees_ash.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/trees/elm_0.glb", "../out/world/trees/elm_1.glb", "../out/world/trees/elm_2.glb"]
+places = "../out/world/purdue_apron/trees_elm.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/trees/shrub_0.glb", "../out/world/trees/shrub_1.glb", "../out/world/trees/shrub_2.glb"]
+places = "../out/world/purdue_apron/trees_shrub.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+
+[[key]]
+key = "v"
+scene = "view"
+cycle = [0.0, 1.0, 2.0, 3.0, 4.0]
+[[key]]
+key = "Space"
+scene = "paused"
+cycle = [0.0, 1.0]
+[[key]]
+key = "="
+scene = "speed"
+scale = 2.0
+max = 8.0
+[[key]]
+key = "-"
+scene = "speed"
+scale = 0.5
+min = 0.125
+[[key]]
+key = "m"
+scene = "manual"
+cycle = [0.0, 1.0]
+[[key]]
+key = "Left"
+scene = "stick"
+index = 0
+hold = -0.7
+[[key]]
+key = "Right"
+scene = "stick"
+index = 0
+hold = 0.7
+# As on a stick: Down pulls back and the nose rises (the stabilizer takes a negative pitch command as nose up).
+[[key]]
+key = "Down"
+scene = "stick"
+index = 1
+hold = -0.6
+[[key]]
+key = "Up"
+scene = "stick"
+index = 1
+hold = 0.6
+[[key]]
+key = "w"
+scene = "stick"
+index = 3
+add = 0.05
+min = 0.0
+max = 1.0
+[[key]]
+key = "s"
+scene = "stick"
+index = 3
+add = -0.05
+min = 0.0
+max = 1.0
+[[key]]
+key = "c"
+scene = "clouds"
+index = 0
+cycle = [0.38, 0.6, 0.0, 0.2]
+
+[[readout]]
+label = "airspeed"
+scene = "airspeed"
+unit = "m/s"
+[[readout]]
+label = "above ground"
+scene = "aboveGround"
+unit = "m"
+digits = 0
+[[readout]]
+label = "bank"
+scene = "bank"
+factor = 57.2958
+unit = "deg"
+digits = 0
+[[readout]]
+label = "throttle"
+scene = "throttle"
+factor = 100.0
+unit = "%"
+digits = 0
+[[readout]]
+label = "hand flown"
+scene = "manual"
+digits = 0
+
+[kernel.camera]
+model = "RumocaOutdoor.FlightCamera"
+[kernel.camera.inputs]
+body = "scene.aircraft"
+onboard = "scene.onboard"
+view = "scene.view"
+orbit = "scene.orbit"
+fovY = "scene.fovY"
+onboardFov = "scene.onboardFov"
+width = "frame.width"
+height = "frame.height"
+near = "scene.near"
+index = "frame.index"
+jitterScale = "scene.jitterScale"
+rendered = ["target.radiance.width", "target.radiance.height"]
+kept = "prev.buffer.camera.keep"
+ease = "scene.ease"
+
+[kernel.sun]
+model = "RumocaOutdoor.SunView"
+[kernel.sun.inputs]
+body = "scene.aircraft"
+sun = "scene.sunDirection"
+extent = "scene.shadowExtent"
+reach = "scene.shadowReach"
+
+[kernel.sky]
+model = "RumocaOutdoor.Daylight"
+[kernel.sky.inputs]
+sunDirection = "scene.sunDirection"
+outside = "scene.outside"
+eye = "buffer.camera.eye"
+datum = "scene.datum"
+haze = "scene.haze"
+groundColor = "scene.groundColor"
+
+[kernel.shadowVertex]
+model = "RumocaRender.MeshVertex"
+[kernel.shadowVertex.inputs]
+position = "attribute.position"
+normal = "attribute.normal"
+pose = "instance.pose"
+previousPose = "instance.previousPose"
+viewProj = "buffer.sun.viewProj"
+
+[kernel.shadowDepth]
+model = "RumocaOutdoor.ShadowDepth"
+[kernel.shadowDepth.inputs]
+world = "varying.world"
+center = "buffer.sun.center"
+sun = "scene.sunDirection"
+
+[kernel.cover1]
+model = "RumocaOutdoor.ShadowCover"
+[kernel.cover1.inputs]
+taps = "taps.shadow.r@pixel.uv"
+[kernel.cover2]
+model = "RumocaOutdoor.ShadowCoarser"
+[kernel.cover2.inputs]
+taps = "taps.cover1.rg@pixel.uv"
+[kernel.cover3]
+model = "RumocaOutdoor.ShadowCoarser"
+[kernel.cover3.inputs]
+taps = "taps.cover2.rg@pixel.uv"
+[kernel.cover4]
+model = "RumocaOutdoor.ShadowCoarser"
+[kernel.cover4.inputs]
+taps = "taps.cover3.rg@pixel.uv"
+
+[kernel.vertex]
+model = "RumocaOutdoor.SceneVertex"
+[kernel.vertex.inputs]
+position = "attribute.position"
+normal = "attribute.normal"
+place = "attribute.color"
+pose = "instance.pose"
+previousPose = "instance.previousPose"
+scale = "instance.scale"
+baseColor = "instance.color"
+viewProj = "buffer.camera.viewProj"
+sun = "scene.sunDirection"
+clock = "frame.time"
+wind = "scene.wind"
+
+[kernel.surface]
+model = "RumocaOutdoor.Surface"
+[kernel.surface.inputs]
+world = "varying.world"
+worldNormal = "varying.worldNormal"
+baseColor = "instance.color"
+baseTexture = "texture.baseColor"
+vertexColor = "attribute.color"
+uv = "attribute.uv"
+shade = "varying.shade"
+metallic = "instance.metallic"
+roughness = "instance.roughness"
+unlit = "instance.unlit"
+displacement = "varying.displacement"
+center = "buffer.sun.center"
+right = "buffer.sun.right"
+up = "buffer.sun.up"
+sun = "scene.sunDirection"
+extent = "scene.shadowExtent"
+
+[kernel.shade]
+model = "RumocaOutdoor.Shade"
+[kernel.shade.inputs]
+albedo = "texel.gAlbedo.rgb"
+surface = "texel.gSurface"
+normal = "texel.gNormal.rgb"
+position = "texel.gPosition.rgb"
+covered = "texel.gPosition.a"
+moved = "texel.gMoved.rgb"
+eye = "buffer.camera.eye"
+previousEye = "prev.buffer.camera.eye"
+basis = "buffer.camera.basis"
+previous = "prev.buffer.camera.clean"
+row = "pixel.row"
+col = "pixel.col"
+width = "pass.width"
+height = "pass.height"
+jitter = "buffer.camera.jitter"
+sun = "buffer.sky.sun"
+outside = "scene.outside"
+sunlight = "buffer.sky.sunlight"
+sky = "buffer.sky.sky"
+ground = "buffer.sky.ground"
+light = "texel.gLight.rgb"
+taps = "taps.shadow.r@texel.gLight.rg"
+cover = ["sample.cover1.rg@texel.gLight.rg:2", "sample.cover2.rg@texel.gLight.rg:2",
+         "sample.cover3.rg@texel.gLight.rg:2", "sample.cover4.rg@texel.gLight.rg:2"]
+mapSize = "target.shadow.width"
+extent = "scene.shadowExtent"
+datum = "scene.datum"
+haze = "scene.haze"
+photoGain = "scene.photoGain"
+clouds = ["scene.clouds:5", "frame.time"]
+body = "scene.aircraft"
+propeller = "scene.propeller"
+
+[kernel.reproject]
+model = "RumocaRender.Reproject"
+[kernel.reproject.inputs]
+motion = "texel.motion"
+seen = "prev.quad.seen.rgb@pixel.uv+texel.motion.rg"
+row = "pixel.row"
+col = "pixel.col"
+width = "pass.width"
+height = "pass.height"
+rendered = ["target.radiance.width", "target.radiance.height"]
+tolerance = "scene.sameSurface"
+motionTolerance = "scene.sameMotion"
+
+[kernel.resolve]
+model = "RumocaRender.TemporalResolve"
+[kernel.resolve.inputs]
+current = ["texel.radiance.rgb@-1,-1:3", "texel.radiance.rgb@0,-1:3", "texel.radiance.rgb@1,-1:3",
+           "texel.radiance.rgb@-1,0:3",  "texel.radiance.rgb:3",      "texel.radiance.rgb@1,0:3",
+           "texel.radiance.rgb@-1,1:3",  "texel.radiance.rgb@0,1:3",  "texel.radiance.rgb@1,1:3"]
+taps = "prev.taps.resolved.rgb@texel.history.rg"
+historyUv = "texel.history.rg"
+valid = "texel.history.b"
+blend = "scene.blend"
+blendMoving = "scene.blendMoving"
+row = "pixel.row"
+col = "pixel.col"
+rendered = ["target.radiance.width", "target.radiance.height"]
+presented = ["pass.width", "pass.height"]
+jitter = "buffer.camera.jitter"
+sigma = "scene.sigma"
+clampWidth = "scene.clampWidth"
+
+[kernel.present]
+model = "RumocaOutdoor.Present"
+[kernel.present.inputs]
+radiance = "texel.resolved.rgb"
+white = "buffer.sky.white"
+exposure = "scene.exposure"
+vignette = "scene.vignette"
+uv = "pixel.uv"
+width = "pass.width"
+height = "pass.height"
+
+[target.shadow]
+format = "rgba32float"
+size = [1024, 1024]
+[target.shadowDepth]
+format = "depth"
+size = [1024, 1024]
+[target.cover1]
+format = "rgba32float"
+size = [256, 256]
+[target.cover2]
+format = "rgba32float"
+size = [64, 64]
+[target.cover3]
+format = "rgba32float"
+size = [16, 16]
+[target.cover4]
+format = "rgba32float"
+size = [4, 4]
+[target.gAlbedo]
+[target.gSurface]
+[target.gNormal]
+[target.gPosition]
+format = "rgba32float"
+[target.gMoved]
+[target.gLight]
+format = "rgba32float"
+[target.depth]
+format = "depth"
+[target.radiance]
+[target.motion]
+[target.seen]
+history = true
+[target.history]
+format = "rgba32float"
+[target.resolved]
+history = true
+[target.color]
+
+[[pass]]
+kind = "once"
+kernel = "camera"
+[[pass]]
+kind = "once"
+kernel = "sun"
+[[pass]]
+kind = "once"
+kernel = "sky"
+
+[[pass]]
+kind = "raster"
+vertex = "shadowVertex"
+fragment = "shadowDepth"
+depth = "shadowDepth"
+draws = "bodies"
+clear = [-1e6, 0.0, 0.0, 0.0]
+[pass.outputs]
+shadow = ["along"]
+[[pass]]
+kind = "pixel"
+kernel = "cover1"
+[pass.outputs]
+cover1 = ["cover"]
+[[pass]]
+kind = "pixel"
+kernel = "cover2"
+[pass.outputs]
+cover2 = ["cover"]
+[[pass]]
+kind = "pixel"
+kernel = "cover3"
+[pass.outputs]
+cover3 = ["cover"]
+[[pass]]
+kind = "pixel"
+kernel = "cover4"
+[pass.outputs]
+cover4 = ["cover"]
+
+[[pass]]
+kind = "raster"
+vertex = "vertex"
+fragment = "surface"
+depth = "depth"
+cut = "keep"
+[pass.outputs]
+gAlbedo = ["albedo"]
+gSurface = ["surface"]
+gNormal = ["normal"]
+gPosition = ["position"]
+gMoved = ["moved"]
+gLight = ["light"]
+
+[[pass]]
+kind = "pixel"
+kernel = "shade"
+[pass.outputs]
+radiance = ["radiance"]
+motion = ["motion"]
+seen = ["seen"]
+[[pass]]
+kind = "pixel"
+kernel = "reproject"
+[pass.outputs]
+history = ["history"]
+[[pass]]
+kind = "pixel"
+kernel = "resolve"
+[pass.outputs]
+resolved = ["resolved"]
+[[pass]]
+kind = "pixel"
+kernel = "present"
+[pass.outputs]
+color = ["rgb"]

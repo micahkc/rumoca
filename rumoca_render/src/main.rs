@@ -32,6 +32,9 @@ struct Args {
     triangles: Option<PathBuf>,
     links: Vec<String>,
     link_axes_z_up: bool,
+    /// For a live world drawn without a window: where its clock starts, and the step per frame.
+    at: f64,
+    dt: f64,
 }
 
 fn parse() -> Result<Args, String> {
@@ -53,6 +56,8 @@ fn parse() -> Result<Args, String> {
         triangles: None,
         links: Vec::new(),
         link_axes_z_up: false,
+        at: 0.0,
+        dt: 1.0 / 60.0,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -81,6 +86,8 @@ fn parse() -> Result<Args, String> {
             "--raw" => args.raw = Some(value()?.into()),
             "--frames" => args.frames = value()?.parse().map_err(|_| "bad frame count")?,
             "--window" => args.window = true,
+            "--at" => args.at = value()?.parse().map_err(|_| "bad --at")?,
+            "--dt" => args.dt = value()?.parse().map_err(|_| "bad --dt")?,
             "--triangles" => args.triangles = Some(value()?.into()),
             "--links" => args.links = value()?.split(',').map(str::to_owned).collect(),
             "--axes" => {
@@ -98,6 +105,7 @@ fn parse() -> Result<Args, String> {
     }
     if args.kernel.as_os_str().is_empty() && args.frame.is_none() {
         return Err("usage: rumoca-render --frame F.toml [--kernels DIR] [--set NAME=V,..] [--size WxH] [--start-index I] [--show TARGET] [--out F.png] [--raw F.f32] [--frames N] [--window]\n\
+                    \x20          a live world without a window: [--at SECONDS] [--dt SECONDS]; an --out holding {} is written every frame\n\
                     \x20      rumoca-render --kernel K.wgsl [--scene S.json] [--size WxH] [--out F.png] [--raw F.f32] [--frames N] [--window]\n\
                     \x20      rumoca-render --triangles MESH.glb --out DIR [--links NODE,NODE,... [--axes y-up|z-up]]"
             .into());
@@ -163,7 +171,12 @@ fn dump_triangles(source: &PathBuf, out: &PathBuf, links: &[String], z_up: bool)
 /// Render a frame graph headlessly: warm up, time `frames` frames, read back.
 fn run_frame(args: &Args, manifest: &PathBuf) -> Result<(), String> {
     if args.window {
-        return window::run(window::Content::Frame { manifest: manifest.clone(), kernels: args.kernels.clone(), set: args.set.clone() });
+        return window::run(window::Content::Frame {
+            manifest: manifest.clone(),
+            kernels: args.kernels.clone(),
+            set: args.set.clone(),
+            size: args.sized.then_some((args.width, args.height)),
+        });
     }
     let gpu = pollster::block_on(gpu::Gpu::headless())?;
     eprintln!("adapter: {}", gpu.adapter_name);
@@ -173,9 +186,21 @@ fn run_frame(args: &Args, manifest: &PathBuf) -> Result<(), String> {
     let setup = started.elapsed();
     // `--frames N` renders frame indices start..start+N; the last one is read back.
     graph.index = args.start_index;
+    // A live world is stepped `--dt` per frame from `--at`; anything else is drawn at 60 frames per second.
+    let live = graph.is_live();
+    let every = args.out.as_ref().map(|path| path.to_string_lossy().into_owned()).filter(|path| path.contains("{}"));
+    if live {
+        graph.render(&gpu, args.at)?;
+        gpu.wait();
+    }
     let started = Instant::now();
-    for _ in 0..args.frames {
-        graph.render(&gpu, graph.index as f32 / 60.0);
+    for frame in 0..args.frames {
+        let time = if live { args.at + f64::from(frame + 1) * args.dt } else { f64::from(graph.index) / 60.0 };
+        graph.render(&gpu, time)?;
+        if let Some(pattern) = &every {
+            let (width, height, pixels) = graph.read(&gpu)?;
+            write_png(&PathBuf::from(pattern.replace("{}", &format!("{frame:05}"))), width, height, &pixels)?;
+        }
     }
     gpu.wait();
     let per_frame = started.elapsed().as_secs_f64() / f64::from(args.frames.max(1));
@@ -204,7 +229,7 @@ fn run_frame(args: &Args, manifest: &PathBuf) -> Result<(), String> {
         let file = if shown.len() > 1 { format!("{}.{}", path.display(), shown[0]).into() } else { path.clone() };
         fs::write(file, bytemuck::cast_slice::<f32, u8>(&pixels)).map_err(|e| e.to_string())?;
     }
-    if let Some(path) = &args.out {
+    if let (Some(path), None) = (&args.out, &every) {
         write_png(path, width, height, &pixels)?;
     }
     Ok(())

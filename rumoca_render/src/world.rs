@@ -189,3 +189,201 @@ impl Trace {
         Snapshot { poses, active, stride }
     }
 }
+
+/// A model stepped as the frames are drawn: `rumoca sim --serve-stdio`, one session.
+///
+/// The session is rumoca's own solver and the same model a batch run would simulate. Each frame
+/// the host advances it to the frame's time and reads the Render system's outputs, and any model
+/// variables the manifest maps to scene values. Scene values the manifest maps to model inputs are
+/// written when they change.
+pub struct Live {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    log: std::path::PathBuf,
+    pub entities: Vec<Entity>,
+    pub max_links: usize,
+    /// Every variable read each frame: poses, link counts, then mapped variables.
+    names: Vec<String>,
+    /// For each mapped variable after the poses and counts: the scene scalar it fills.
+    reads: Vec<usize>,
+    /// Model inputs and the scene scalar each takes its value from.
+    writes: Vec<(String, usize)>,
+    written: Vec<f32>,
+    pub time: f64,
+    pub engine: String,
+}
+
+/// What starting a session needs: the command line after `rumoca`, and where to run it.
+pub struct LiveStart<'a> {
+    pub program: &'a Path,
+    pub arguments: Vec<String>,
+    pub folder: &'a Path,
+    pub render: &'a str,
+    /// Model variable and the scene scalar it fills.
+    pub reads: Vec<(String, usize)>,
+    /// Model input and the scene scalar it follows.
+    pub writes: Vec<(String, usize)>,
+}
+
+impl Live {
+    pub fn start(start: LiveStart) -> Result<Self, String> {
+        use std::process::{Command, Stdio};
+        std::fs::create_dir_all(start.folder).map_err(|e| format!("{}: {e}", start.folder.display()))?;
+        let log = start.folder.join("session.log");
+        let errors = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+        // The folder is empty of models on purpose: rumoca loads the Modelica files it finds where it runs.
+        let mut child = Command::new(start.program)
+            .args(&start.arguments)
+            .current_dir(start.folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(errors)
+            .spawn()
+            .map_err(|e| format!("{}: {e}", start.program.display()))?;
+        let stdin = child.stdin.take().ok_or("no stdin")?;
+        let stdout = std::io::BufReader::new(child.stdout.take().ok_or("no stdout")?);
+        let mut live = Self {
+            child,
+            stdin,
+            stdout,
+            log,
+            entities: Vec::new(),
+            max_links: 0,
+            names: Vec::new(),
+            reads: Vec::new(),
+            writes: start.writes,
+            written: Vec::new(),
+            time: 0.0,
+            engine: String::new(),
+        };
+        let hello = live.event()?;
+        live.engine = hello["engine"]["engine"].as_str().unwrap_or("?").to_string();
+        let names = live.call(serde_json::json!({"command": "variable_names"}))?;
+        let known: std::collections::BTreeSet<&str> =
+            names["names"].as_array().map(|names| names.iter().filter_map(|name| name.as_str()).collect()).unwrap_or_default();
+        let prefix = start.render;
+        let mut count = 0;
+        while known.contains(format!("{prefix}.id[{}]", count + 1).as_str()) {
+            count += 1;
+        }
+        if count == 0 {
+            return Err(format!("the model has no `{prefix}.id[1]`; is `{prefix}` a Rumoca.Simulation.Systems.Render?"));
+        }
+        while known.contains(format!("{prefix}.linkPose[1,{},1]", live.max_links + 1).as_str()) {
+            live.max_links += 1;
+        }
+        let ids: Vec<String> = (1..=count).flat_map(|entity| [format!("{prefix}.id[{entity}]"), format!("{prefix}.meshId[{entity}]")]).collect();
+        let values = live.call(serde_json::json!({"command": "values", "names": ids}))?;
+        for entity in 0..count {
+            let whole = |index: usize| values["values"][index].as_f64().unwrap_or(0.0).round() as u32;
+            live.entities.push(Entity { id: whole(entity * 2), mesh: whole(entity * 2 + 1) });
+        }
+        for entity in 1..=count {
+            for axis in 1..=7 {
+                live.names.push(format!("{prefix}.pose[{entity},{axis}]"));
+            }
+            for link in 1..=live.max_links {
+                for axis in 1..=7 {
+                    live.names.push(format!("{prefix}.linkPose[{entity},{link},{axis}]"));
+                }
+            }
+        }
+        for entity in 1..=count {
+            if live.max_links > 0 {
+                live.names.push(format!("{prefix}.nLinks[{entity}]"));
+            }
+        }
+        for (name, slot) in start.reads {
+            if !known.contains(name.as_str()) {
+                return Err(format!("the model has no variable `{name}`"));
+            }
+            live.names.push(name);
+            live.reads.push(slot);
+        }
+        let inputs = live.call(serde_json::json!({"command": "input_names"}))?;
+        for (name, _) in &live.writes {
+            if !inputs["names"].as_array().is_some_and(|names| names.iter().any(|input| input.as_str() == Some(name))) {
+                return Err(format!("the model has no input `{name}`"));
+            }
+        }
+        Ok(live)
+    }
+
+    fn event(&mut self) -> Result<serde_json::Value, String> {
+        use std::io::BufRead;
+        let mut line = String::new();
+        let read = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+        if read == 0 {
+            let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+            let tail: Vec<&str> = log.lines().filter(|line| !line.contains("warning[")).rev().take(12).collect();
+            return Err(format!("the simulation session ended:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+        }
+        let event: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("session reply: {e}"))?;
+        if event["event"] == "error" {
+            return Err(format!("simulation: {} {}", event["code"].as_str().unwrap_or(""), event["message"].as_str().unwrap_or("")));
+        }
+        Ok(event)
+    }
+
+    fn call(&mut self, command: serde_json::Value) -> Result<serde_json::Value, String> {
+        use std::io::Write;
+        writeln!(self.stdin, "{command}").and_then(|()| self.stdin.flush()).map_err(|e| format!("simulation session: {e}"))?;
+        self.event()
+    }
+
+    /// Write changed inputs, advance to `time` (never backwards) and read this instant's poses.
+    pub fn advance(&mut self, time: f64, scene: &mut [f32]) -> Result<Snapshot, String> {
+        let now: Vec<f32> = self.writes.iter().map(|&(_, slot)| scene[slot]).collect();
+        if now != self.written {
+            let inputs: Vec<serde_json::Value> =
+                self.writes.iter().zip(&now).map(|((name, _), value)| serde_json::json!([name, f64::from(*value)])).collect();
+            self.call(serde_json::json!({"command": "set_inputs", "inputs": inputs}))?;
+            self.written = now;
+        }
+        if time > self.time {
+            let reply = self.call(serde_json::json!({"command": "advance_to", "time": time}))?;
+            self.time = reply["time"].as_f64().unwrap_or(time);
+        }
+        let reply = self.call(serde_json::json!({"command": "values", "names": self.names}))?;
+        let values = reply["values"].as_array().ok_or("session reply without values")?;
+        let number = |index: usize| values[index].as_f64().unwrap_or(0.0);
+        let stride = 1 + self.max_links;
+        let count = self.entities.len();
+        let poses: Vec<Pose> = (0..count * stride)
+            .map(|row| {
+                let mut pose: Pose = std::array::from_fn(|axis| number(row * 7 + axis) as f32);
+                let length = pose[3..].iter().map(|c| c * c).sum::<f32>().sqrt();
+                if length > 0.0 {
+                    pose[3..].iter_mut().for_each(|c| *c /= length);
+                } else {
+                    pose[3..].copy_from_slice(&REST[3..]);
+                }
+                pose
+            })
+            .collect();
+        let after = count * stride * 7;
+        let active: Vec<u32> = (0..count).map(|entity| if self.max_links > 0 { number(after + entity).round().max(0.0) as u32 } else { 0 }).collect();
+        let after = after + if self.max_links > 0 { count } else { 0 };
+        for (index, &slot) in self.reads.iter().enumerate() {
+            scene[slot] = number(after + index) as f32;
+        }
+        Ok(Snapshot { poses, active, stride })
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = writeln!(self.stdin, "{{\"command\":\"close\"}}");
+        let _ = self.stdin.flush();
+        for _ in 0..40 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

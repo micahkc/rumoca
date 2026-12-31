@@ -3,3 +3,4 @@ out/
 __pycache__/
 diff/work/
 scenes/*.frame.toml
+!scenes/cub_airfield.frame.toml

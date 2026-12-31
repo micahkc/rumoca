@@ -673,3 +673,131 @@ Next, in order:
    here run through NVRTC from Python.
 7. Display: shadows, alpha-tested foliage, normal maps, the triangle path-traced reference,
    the learned resolve retrained with moving bodies, the Unreal scoreboard.
+
+## 17. A fixed-wing flight to test SLAM on: results (stated and built 2026-12-30)
+
+The goal as stated: an accurate environment that looks real and whose physics are real, a
+fixed-wing drone flying with a camera, to test SLAM algorithms on, built so it generalizes.
+Details, commands and tables are in `rumoca_render/README.md`, "A flight to test SLAM on".
+
+| Part | Result |
+| --- | --- |
+| A real place at the resolution a low flight needs | `scenes/purdue_apron.world.toml`, `world/fetch.py`: 1.5 x 1.1 km of public aerial photograph (10 cm) and surface model (30 cm) set into the upstream airport scenery, on its grid. |
+| A kernel for it | `RumocaTerrain.mo`: a stackless height-field walk, a filtered photograph, one camera over ground, triangle scenery and bodies. CUDA equals `rumoca sim` to 5e-15 m; the walk agrees with a ray march to 1 cm; 640x480 in 7.7 ms (one ray) or 69 ms (pixel area). |
+| The flight | `RumocaFlight.mo`: upstream's Sport Cub and autopilot in Dryden gusts with a 200 Hz inertial unit and a mounted camera. The path rebuilt from rates and forces matches to 3 cm per 50 m. |
+| Recordings | `harness/flight_sequence.py`: 355 s, 1,788 m, 7,098 frames, a closed loop, ideal and realistic sensors, EuRoC and TUM layouts with true states and depth. Depth, poses and the inertial file agree with each other when read back. |
+| A SLAM system run on them | `harness/flight_slam.py` with ORB-SLAM3: one camera 0.2 to 0.7 m rms; with the inertial unit 0.9 to 9 m; with true depth 0.8 to 3 m. |
+
+What it found:
+
+- **The recordings already separate estimators' behavior from their inputs.** Because the
+  files check out against each other first, ORB-SLAM3's slow inertial initialization in
+  steady flight and its ignoring of lens distortion in RGB-D mode can be attributed to it.
+- **A height field is the wrong shape for buildings.** It gives correct roofs and
+  parallax, which is what feature tracking uses from 50 m, and stretched walls.
+- **Integers must count the cells.** Indices into 249 M texels are past what binary32
+  holds exactly, so the walk and the lookups use Integer arithmetic. `sampleTexture` in
+  `RumocaRays.mo` still uses reals and is imprecise past 16.7 M texels.
+- **Names of builtins are not free**: `when`, `size`, `edge`, `sample` and `stream`
+  cannot be variables in a kernel.
+
+Next for this goal, in order:
+
+1. Gradients through the terrain camera (pose first), with the per-pixel local scene of
+   `diff/mesh.py`: the cell's two triangles and the photograph's texels. Then track this
+   flight by descent, which joins it to section 15.
+2. Buildings as meshes where the surface model shows them, textured from oblique imagery
+   or left plain; a sky; vignetting and exposure control.
+3. A second estimator family (a filter-based visual-inertial one), a second place, and a
+   faster airframe, to find what is specific to this recording.
+4. Other aircraft and vehicles moving in the scene, through the bodies table.
+5. Upstream `Rumoca.SLAM` on these recordings (section 16, item 5).
+
+## 18. A live airfield, drawn to be watched: results (stated and built 2026-12-30)
+
+Asked for: set SLAM aside for now; an environment that is entirely rumoca native, looks
+real enough to stand beside Unreal, and flies in real time on screen. Built in
+`modelica/RumocaAirfield.mo`, `modelica/RumocaOutdoor.mo`, `world/ground_mesh.py`,
+`world/cub_mesh.py`, `world/glb.py`, `scenes/cub_airfield.frame.toml`, `harness/fly.sh` and
+the host (`src/world.rs` `Live`, `src/frame.rs`, `src/window.rs`). README "A live airfield
+to watch" has how to run it, how it is put together and what was measured.
+
+What holds:
+
+- **The division of work held.** The host gained no shading: a live model session, keys
+  bound to scene values, a second sampler, reversed depth, a choice of what a pass draws.
+  Sky, air, clouds, shadows, materials, the propeller disc and the camera are Modelica.
+- **Stepping a model in time with a window is cheap**: 1 ms a frame through
+  `--serve-stdio` for an 879-variable aircraft with its autopilot.
+- **160 frames a second at 1080p with 4 M triangles**, 57 at 4K, on a laptop GPU.
+
+What it found:
+
+- **Surveyed ground carries the look.** A real photograph at 10 cm under a computed sky
+  reads as a place at once; the cost is that it holds its own light and its own season.
+  Lighting it as level ground under the day's sun, and moving its dormant growth to the
+  scenery's summer colors while keeping its detail, made the three sources agree.
+- **A surface model is the wrong shape for what stands on the ground** (as section 17
+  found for the ray camera): walls and crowns had to be found by shape and treated.
+- **The kernel language lacks**: `elseif` in functions, assignment to an array element,
+  and real branches (both sides of every `if` are evaluated for every pixel, which is why
+  the sky is marched for ground pixels too).
+- **A locked display takes a frame a second**, so what the eye sees at speed is unchecked.
+
+Next for this goal, in order:
+
+1. Watch it on the display; fix what motion shows (resolve ghosting, shadow crawl, pace).
+2. Buildings from footprints (the survey gives height; walls and roofs plain or from
+   oblique imagery) and trees as instanced models where crowns were found.
+3. Ground contact: wheels on the surface, take-off and landing, a shadow that meets them.
+4. Ambient occlusion and bloom as kernels; exposure that adapts; cloud layer with depth.
+5. Detail below 10 cm near the ground (grass and pavement texture synthesized in a kernel).
+6. Join it to the sensor side: the same world for the CUDA cameras, so that what is
+   watched and what an estimator sees are one scene (sections 15 to 17).
+
+## 19. Look real, not accurate: models where the survey found things (stated and built 2026-12-31)
+
+Asked for: the scene does not have to be accurate so much as look real. Take the airport's
+data as the baseline, then put visually realistic things in: where the survey shows a tree,
+plant a tree model instead of drawing the scan. Built in `world/stand.py`,
+`world/tree_mesh.py`, `world/building_mesh.py`, `world/scenery.py`, `world/ground_mesh.py`,
+`modelica/RumocaOutdoor.mo` (`SceneVertex`, `leaves`, the foliage branch of `Shade`), the
+host (`[[scatter]]`, `cut`) and `harness/look.sh`. This did item 2 of section 18's list.
+
+What holds:
+
+- **The survey is a good map and a bad model.** Read for position, size, roof shape and
+  color, it places 554 trees and 34 buildings on the patch correctly; drawn as itself it
+  gave lumps. The same reading turns the upstream scenery's 14,594 faceted blobs into
+  10,723 trees of the same models, so near and far agree.
+- **A summer photograph tells a crown from a roof** where the surface's roughness does not
+  (the surface model is too smooth): raised and dark green is a tree.
+- **Leaves need no texture.** A card's leaves are a function of its uv in the surface
+  kernel, cut out by discard; the frame's jitter and temporal resolve soften the edges.
+  Lighting a card by its place in its lobe and crown, worked out per vertex, gives the
+  crown its volume without a shadow map.
+- **The cost**: 8.7 ms a frame at 1080p over the hangars (was 6.2 over open ground), 23.5 ms
+  at 4K (was 17.6). Splitting the pass so only cut-out primitives can discard, and
+  cheapening the leaf pattern, each bought under half a millisecond: the cost is the
+  larger surface and vertex kernels run for everything, since a kernel cannot branch.
+
+What it found:
+
+- **Brightness between sources matters more than detail.** The ground photograph shown at
+  full value was a stop brighter than the trees standing on it and everything looked
+  washed out; `photoGain` 0.62 and a tone curve on the scenery's photographs fixed more of
+  the look than any model did.
+- **The survey's dates disagree**: six buildings are in the summer surface model and not
+  in the March photograph.
+
+Next for this goal, in order:
+
+1. Watch it on the display; fix what motion shows (level-of-detail pops, leaf shimmer).
+2. Vehicles and parked aircraft as models where the photograph shows them; the control
+   tower and other small structures; fences and light poles.
+3. Shadows that are cast, not painted: a sun shadow map over the scenery, so that trees
+   and buildings shade each other and the aircraft, and the sun can move.
+4. Real branches in kernels (a codegen change in the wgsl-pixel target), so that leaf and
+   sky work is done only where it is needed: the route back to 60 a second at 4K.
+5. The remaining items of section 18: ground contact, ambient occlusion and bloom,
+   detail below 10 cm, and the join to the CUDA sensor side.

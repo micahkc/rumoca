@@ -1,0 +1,30 @@
+# A surveyed patch of ground inside a wider scenery mesh: Purdue University Airport's apron, hangars and terminal.
+# world/fetch.py reads this, world/terrain.py turns the result into the tables RumocaTerrain reads.
+name = "purdue_apron"
+
+[frame]
+# East-north-up metres about this point, the frame of the scenery mesh (RumPakStd.Worlds.PurdueAirport).
+latitude = 40.412875
+longitude = -86.939363
+datum = 184.7088                 # metres above the vertical datum at up = 0
+
+[patch]
+bounds = [-300.0, -400.0, 1200.0, 700.0]     # west, south, east, north
+
+[photo]
+# Indiana Geographic Information Office orthophotography, CC0.
+service = "https://di-ingov.img.arcgis.com/arcgis/rest/services/DynamicWebMercator/Indiana_Current_Imagery/ImageServer"
+texel = 0.10                     # metres
+
+[surface]
+# Indiana 2025 leaf-on surface model: the top of whatever stands there, in feet.
+service = "https://di-ingov.img.arcgis.com/arcgis/rest/services/DynamicWebMercator/Indiana_2025_LeafOn_DSM/ImageServer"
+spacing = 0.3048                 # metres between samples
+unit = 0.3048                    # metres per unit of the service's heights
+
+[scenery]
+# Everything outside the patch, relative to the pack folder of the rumoca checkout.
+mesh = "RumPakStd/Worlds/PurdueAirport/Resources/Visualization/PurdueAirport.glb"
+# Its trees, which are redrawn as tree models (world/stand.py): nodes of crowns, and of trunks where it has them.
+canopy = "Canopy clusters"
+trunks = "Near-field tree trunks"

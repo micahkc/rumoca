@@ -135,6 +135,12 @@ class PixelKernel:
             self.resident[name] = device.upload(np.ascontiguousarray(rows, dtype=self.real))
             device.write(self.module.variable(f"rmc_table_{name}"), np.array([self.resident[name].value], dtype=np.uint64))
 
+    def close(self):
+        """Give back the device memory the tables hold. The kernel cannot render afterwards."""
+        for pointer in self.resident.values():
+            self.device.free(pointer)
+        self.resident = {}
+
     def extent(self, slot, table, count):
         later = [other for other in table.values() if other > slot]
         return (min(later) if later else count) - slot

@@ -3,8 +3,11 @@ package RumocaSensors "What a sensor does to the ideal image: models of measurem
   // Integer arithmetic modulo the prime 2^31-1, exact in 64-bit integers, so every device draws the same numbers.
   function stir "A squaring step: nearby seeds leave it unrelated"
     input Integer x; input Integer salt; output Integer y;
+  protected Integer r;
   algorithm
-    y := mod(x*x+salt,2147483647);
+    // Reduced before it is squared: the square of a larger seed would not fit in 64 bits.
+    r := mod(x,2147483647);
+    y := mod(r*r+salt,2147483647);
   end stir;
 
   function advance "One step of the minimal standard multiplicative sequence"

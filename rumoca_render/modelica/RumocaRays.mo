@@ -31,6 +31,7 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
     input Real root "Row of the first node of the hierarchy to walk; several hierarchies share the tables";
     input Real reach "Longest distance that counts, m";
     input Real any "1: stop at the first triangle found, as a shadow test may";
+    input Real apart[4] "West, south, east, north of ground that something else draws: a triangle met above it does not count. West not below east: no such ground";
     output Real hit[5];
   protected
     constant Integer leaf=4 "Most triangles in a leaf; the host builds to it";
@@ -73,7 +74,9 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
                 q := cross(s,e1);
                 v := (direction*q)/det;
                 t := (e2*q)/det;
-                if u >= 0 and v >= 0 and u+v <= 1 and t > 0 and t < nearest then
+                if u >= 0 and v >= 0 and u+v <= 1 and t > 0 and t < nearest and (apart[1] >= apart[3] or
+                    origin[1]+t*direction[1] < apart[1] or origin[1]+t*direction[1] > apart[3] or
+                    origin[2]+t*direction[2] < apart[2] or origin[2]+t*direction[2] > apart[4]) then
                   nearest := t;
                   found := row;
                   bu := u;
@@ -101,12 +104,13 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
     input Real bodies[:,12] "Per moving body: its pose in the world (position, scalar-first quaternion), the first node row of its hierarchy (0: no body), and in its own frame the center and radius of a sphere that holds it";
     input Real reach;
     input Real any;
+    input Real apart[4] "Ground the world's own triangles leave to something else, as meshRay takes it; moving bodies count everywhere";
     output Real hit[6];
   protected
     Real best[5]; Real found[5]; Real body; Real visited;
     Real q[4]; Real back[4]; Real toCentre[3]; Real along; Real radius;
   algorithm
-    best := meshRay(origin,direction,nodes,triangles,1,reach,any);
+    best := meshRay(origin,direction,nodes,triangles,1,reach,any,apart);
     visited := best[5];
     body := 0;
     for b in 1:size(bodies,1) loop
@@ -120,7 +124,7 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
           // A body's triangles are in its own frame: take the ray there. Distances are the same in both frames.
           back := {q[1],-q[2],-q[3],-q[4]};
           found := meshRay(RumocaRender.rotate(back,origin-{bodies[b,1],bodies[b,2],bodies[b,3]}),RumocaRender.rotate(back,direction),
-            nodes,triangles,bodies[b,8],best[1],any);
+            nodes,triangles,bodies[b,8],best[1],any,{0,0,0,0});
           visited := visited+found[5];
           if found[2] > 0.5 then
             best := found;
@@ -161,6 +165,62 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
     end for;
   end sampleTexture;
 
+  function cameraRay "Unit direction, in the camera's own axes (x looks, y left, z up), of the ray through a point of the image"
+    input Real row; input Real col; input Real width; input Real height; input Real fovY;
+    output Real inBody[3];
+  protected Real t;
+  algorithm
+    t := tan(fovY/2);
+    inBody := RumocaRender.normalized({1,-(2*(col-0.5)/width-1)*t*width/height,(1-2*(row-0.5)/height)*t});
+  end cameraRay;
+
+  function sceneSurface "What a ray that met a triangle sees there. Packed as sceneSensorPixel, with the distance along the ray first"
+    input Real origin[3]; input Real ray[3] "Unit";
+    input Real hit[6] "As sceneRay gives it; a triangle was met";
+    input Real nodes[:,20];
+    input Real triangles[:,9];
+    input Real attributes[:,19];
+    input Real materials[:,8];
+    input Real texels[:,3];
+    input Real bodies[:,12];
+    input Real sunDirection[3]; input Real sunRadiance[3];
+    input Real range;
+    input Real apart[4] "Ground the world's triangles leave to something else: it casts no shadow here either";
+    output Real packed[11];
+  protected
+    Real shade[6]; Integer b;
+    Integer tri; Integer m; Real w; Real normal[3]; Real uv[2]; Real base[3]; Real position[3]; Real lit; Real facing[3];
+  algorithm
+    tri := integer(hit[2]);
+    w := 1-hit[3]-hit[4];
+    normal := {w*attributes[tri,1]+hit[3]*attributes[tri,4]+hit[4]*attributes[tri,7],
+               w*attributes[tri,2]+hit[3]*attributes[tri,5]+hit[4]*attributes[tri,8],
+               w*attributes[tri,3]+hit[3]*attributes[tri,6]+hit[4]*attributes[tri,9]};
+    b := integer(hit[6]);
+    if b > 0 then
+      // A body's normals are in its own frame.
+      normal := RumocaRender.rotate({bodies[b,4],bodies[b,5],bodies[b,6],bodies[b,7]},normal);
+    end if;
+    uv := {w*attributes[tri,10]+hit[3]*attributes[tri,12]+hit[4]*attributes[tri,14],
+           w*attributes[tri,11]+hit[3]*attributes[tri,13]+hit[4]*attributes[tri,15]};
+    m := integer(attributes[tri,16]);
+    base := {materials[m,1]*attributes[tri,17],materials[m,2]*attributes[tri,18],materials[m,3]*attributes[tri,19]};
+    if materials[m,4] >= 0 then
+      base := base.*sampleTexture(texels,materials[m,4],materials[m,5],materials[m,6],uv);
+    end if;
+    position := origin+hit[1]*ray;
+    // Is the sun visible from here? A second ray, started just off the surface on the viewer's side.
+    facing := RumocaRender.normalized(normal);
+    if facing*ray > 0 then
+      facing := -facing;
+    end if;
+    shade := sceneRay(position+(1e-3+1e-4*hit[1])*facing,sunDirection,nodes,triangles,bodies,range,1,apart);
+    lit := if shade[2] > 0.5 then 0 else 1;
+    packed := cat(1,{hit[1],m},
+      RumocaRender.surfaceRadiance(position,normal,base,materials[m,7],materials[m,8],origin,sunDirection,lit*sunRadiance),
+      {hit[5]+shade[5],tri,shade[2],uv[1],uv[2],hit[6]});
+  end sceneSurface;
+
   function sceneSensorPixel "Packed: depth along the optical axis (0: no return), material row seen (0: none), linear rgb, nodes visited, then what was seen: triangle row, the row of a triangle that hides the sun (0: none), texture coordinate, moving body row (0: the world)"
     input Real row; input Real col; input Real width; input Real height;
     input Real pose[7] "Camera pose in the world: position, then a scalar-first quaternion; x looks, y is left, z is up";
@@ -176,45 +236,17 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
     input Real range "Longest distance that returns, m";
     output Real packed[11];
   protected
-    Real t; Real inBody[3]; Real ray[3]; Real origin[3]; Real hit[6]; Real shade[6]; Integer b;
-    Integer tri; Integer m; Real w; Real normal[3]; Real uv[2]; Real base[3]; Real position[3]; Real lit; Real facing[3];
+    Real inBody[3]; Real ray[3]; Real origin[3]; Real hit[6];
   algorithm
-    t := tan(fovY/2);
-    inBody := RumocaRender.normalized({1,-(2*(col-0.5)/width-1)*t*width/height,(1-2*(row-0.5)/height)*t});
+    inBody := cameraRay(row,col,width,height,fovY);
     ray := RumocaRender.rotate(pose[4:7],inBody);
     origin := pose[1:3];
-    hit := sceneRay(origin,ray,nodes,triangles,bodies,range,0);
+    hit := sceneRay(origin,ray,nodes,triangles,bodies,range,0,{0,0,0,0});
     if hit[2] < 0.5 then
       packed := cat(1,{0,0},RumocaRender.skyRadiance(ray,sunDirection),{hit[5],0,0,0,0,0});
     else
-      tri := integer(hit[2]);
-      w := 1-hit[3]-hit[4];
-      normal := {w*attributes[tri,1]+hit[3]*attributes[tri,4]+hit[4]*attributes[tri,7],
-                 w*attributes[tri,2]+hit[3]*attributes[tri,5]+hit[4]*attributes[tri,8],
-                 w*attributes[tri,3]+hit[3]*attributes[tri,6]+hit[4]*attributes[tri,9]};
-      b := integer(hit[6]);
-      if b > 0 then
-        // A body's normals are in its own frame.
-        normal := RumocaRender.rotate({bodies[b,4],bodies[b,5],bodies[b,6],bodies[b,7]},normal);
-      end if;
-      uv := {w*attributes[tri,10]+hit[3]*attributes[tri,12]+hit[4]*attributes[tri,14],
-             w*attributes[tri,11]+hit[3]*attributes[tri,13]+hit[4]*attributes[tri,15]};
-      m := integer(attributes[tri,16]);
-      base := {materials[m,1]*attributes[tri,17],materials[m,2]*attributes[tri,18],materials[m,3]*attributes[tri,19]};
-      if materials[m,4] >= 0 then
-        base := base.*sampleTexture(texels,materials[m,4],materials[m,5],materials[m,6],uv);
-      end if;
-      position := origin+hit[1]*ray;
-      // Is the sun visible from here? A second ray, started just off the surface on the viewer's side.
-      facing := RumocaRender.normalized(normal);
-      if facing*ray > 0 then
-        facing := -facing;
-      end if;
-      shade := sceneRay(position+(1e-3+1e-4*hit[1])*facing,sunDirection,nodes,triangles,bodies,range,1);
-      lit := if shade[2] > 0.5 then 0 else 1;
-      packed := cat(1,{hit[1]*inBody[1],m},
-        RumocaRender.surfaceRadiance(position,normal,base,materials[m,7],materials[m,8],origin,sunDirection,lit*sunRadiance),
-        {hit[5]+shade[5],tri,shade[2],uv[1],uv[2],hit[6]});
+      packed := sceneSurface(origin,ray,hit,nodes,triangles,attributes,materials,texels,bodies,sunDirection,sunRadiance,range,{0,0,0,0});
+      packed[1] := hit[1]*inBody[1];
     end if;
   end sceneSensorPixel;
 
@@ -268,11 +300,7 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
     packed := cat(1,{depth,id},total/(taps*taps),{visited},seen);
   end sceneSensorArea;
 
-  partial model MeshSensor "What every triangle-scene camera kernel takes and reports"
-    parameter Integer nNodes=1;
-    parameter Integer nTriangles=1;
-    parameter Integer nMaterials=1;
-    parameter Integer nTexels=1;
+  partial model Camera "What every sensor camera kernel takes and reports, whatever the scene is made of. A scene's tables follow as the last inputs"
     parameter Integer nBodies=1;
     input Real row=1;
     input Real col=1;
@@ -296,11 +324,6 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
     input Real poseEnd[7]={0,0,1,1,0,0,0} "Rolling shutter: the pose one readout after `pose`";
     input Real readout=0 "Rolling shutter: 0 reads every row at `pose`; 1 reads the last row at `poseEnd`";
     input Real bodies[nBodies,12]=zeros(nBodies,12) "Moving bodies: pose, first node row (0: none), bounding sphere center and radius in the body's frame";
-    input Real nodes[nNodes,20]=zeros(nNodes,20);
-    input Real triangles[nTriangles,9]=zeros(nTriangles,9);
-    input Real attributes[nTriangles,19]=zeros(nTriangles,19);
-    input Real materials[nMaterials,8]=zeros(nMaterials,8);
-    input Real texels[nTexels,3]=zeros(nTexels,3);
     output Real depth "Along the optical axis, m; 0 where nothing returns";
     output Real id "0 nothing, else the material row";
     output Real rgb[3] "Linear radiance";
@@ -322,6 +345,19 @@ package RumocaRays "Kernels that find what a ray sees in a triangle scene, for s
     body=packed[11];
     measured=RumocaSensors.stereoDepth(packed[1],row,col,frame,focalBaseline,disparityNoise,disparityStep,nearest,farthest);
     sensed=RumocaSensors.imageNoise(exposure*packed[3:5],row,col,frame,well,read);
+  end Camera;
+
+  partial model MeshSensor "A camera over a triangle scene"
+    extends Camera;
+    parameter Integer nNodes=1;
+    parameter Integer nTriangles=1;
+    parameter Integer nMaterials=1;
+    parameter Integer nTexels=1;
+    input Real nodes[nNodes,20]=zeros(nNodes,20);
+    input Real triangles[nTriangles,9]=zeros(nTriangles,9);
+    input Real attributes[nTriangles,19]=zeros(nTriangles,19);
+    input Real materials[nMaterials,8]=zeros(nMaterials,8);
+    input Real texels[nTexels,3]=zeros(nTexels,3);
   end MeshSensor;
 
   model MeshSensorPixel "Pixel kernel: one ray through each pixel's center. The fast camera, for training batches"

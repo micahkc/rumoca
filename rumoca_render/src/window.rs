@@ -1,7 +1,9 @@
 //! Interactive presentation: render every frame and show the presented image.
 //!
 //! Dragging orbits and the wheel zooms, by changing the scene value the
-//! manifest names in `frame.orbit`. The camera itself is a Modelica kernel.
+//! manifest names in `frame.orbit`. Keys change the scene values the manifest's
+//! `[[key]]` entries name. The camera itself is a Modelica kernel. A live world
+//! is advanced by the time each frame took, so it runs as fast as a clock.
 
 use crate::{
     frame::FrameGraph,
@@ -13,13 +15,14 @@ use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    keyboard::{Key, NamedKey},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::{Window, WindowId},
 };
 
 pub enum Content {
     Pixel { kernel: Kernel, inputs: Vec<f32>, width: u32, height: u32 },
-    Frame { manifest: PathBuf, kernels: PathBuf, set: Vec<(String, Vec<f32>)> },
+    Frame { manifest: PathBuf, kernels: PathBuf, set: Vec<(String, Vec<f32>)>, size: Option<(u32, u32)> },
 }
 
 enum Scene {
@@ -49,6 +52,9 @@ struct Live {
     present: wgpu::RenderPipeline,
     bind: wgpu::BindGroup,
     began: Instant,
+    /// When the last frame was drawn, and a live world's time then.
+    last: Instant,
+    clock: f64,
     counted: (Instant, u32),
     dragging: bool,
     cursor: Option<(f64, f64)>,
@@ -65,6 +71,7 @@ impl App {
         let content = self.content.take().ok_or("already started")?;
         let (width, height) = match &content {
             Content::Pixel { width, height, .. } => (*width, *height),
+            Content::Frame { size: Some(size), .. } => *size,
             Content::Frame { manifest, .. } => {
                 let text = std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
                 let parsed: crate::frame::Manifest = toml::from_str(&text).map_err(|e| e.to_string())?;
@@ -85,13 +92,21 @@ impl App {
             .ok_or("the window surface is not supported by this GPU")?;
         // Kernels publish display-encoded color, so the surface must not encode again.
         config.format = config.format.remove_srgb_suffix();
+        // Frames wait for the display's refresh unless RUMOCA_RENDER_PRESENT says otherwise:
+        // `immediate` or `mailbox` do not wait, which also shows what the loop itself can do when
+        // a compositor holds a hidden or locked window to a frame a second.
+        match std::env::var("RUMOCA_RENDER_PRESENT").as_deref() {
+            Ok("immediate") => config.present_mode = wgpu::PresentMode::AutoNoVsync,
+            Ok("mailbox") => config.present_mode = wgpu::PresentMode::Mailbox,
+            _ => {}
+        }
         surface.configure(&gpu.device, &config);
 
         let scene = match content {
             Content::Pixel { kernel, inputs, width, height } => {
                 Scene::Pixel { pass: PixelPass::new(&gpu, &kernel, width, height)?, inputs }
             }
-            Content::Frame { manifest, kernels, set } => Scene::Frame(FrameGraph::load(&gpu, &manifest, &kernels, &set, None)?),
+            Content::Frame { manifest, kernels, set, size } => Scene::Frame(FrameGraph::load(&gpu, &manifest, &kernels, &set, size)?),
         };
         let source = PRESENT
             .replace("SURFACE_W", &format!("{}.0", config.width))
@@ -130,12 +145,15 @@ impl App {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }],
         });
         let now = Instant::now();
-        Ok(Live { window, surface, config, gpu, scene, present, bind, began: now, counted: (now, 0), dragging: false, cursor: None })
+        Ok(Live { window, surface, config, gpu, scene, present, bind, began: now, last: now, clock: 0.0, counted: (now, 0), dragging: false, cursor: None })
     }
 
     fn draw(&mut self) -> Result<(), String> {
         let Some(live) = &mut self.live else { return Ok(()) };
         let time = live.began.elapsed().as_secs_f32();
+        // A frame that took long (a window being dragged, a stall) does not become a leap in the world.
+        let elapsed = live.last.elapsed().as_secs_f64().min(0.1);
+        live.last = Instant::now();
         let frame = match live.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
@@ -153,8 +171,16 @@ impl App {
                 (pass.width, pass.height)
             }
             Scene::Frame(graph) => {
-                graph.advance(&live.gpu, time);
-                graph.encode(&live.gpu, &mut encoder, time);
+                let time = if graph.is_live() {
+                    if !graph.paused() {
+                        live.clock += elapsed * graph.speed();
+                    }
+                    live.clock
+                } else {
+                    f64::from(time)
+                };
+                graph.advance(&live.gpu, time)?;
+                graph.encode(&live.gpu, &mut encoder, time as f32);
                 graph.index += 1;
                 graph.present_size()
             }
@@ -181,8 +207,12 @@ impl App {
         let span = live.counted.0.elapsed().as_secs_f64();
         if span >= 1.0 {
             let rate = f64::from(live.counted.1) / span;
-            live.window.set_title(&format!("rumoca-render  {}x{}  {rate:.0} fps  {}", size.0, size.1, live.gpu.adapter_name));
-            eprintln!("presented {rate:.0} frames/s at {}x{}", size.0, size.1);
+            let told = match &live.scene {
+                Scene::Frame(graph) if graph.is_live() => format!("  t {:.0} s   {}", live.clock, graph.readouts()),
+                _ => String::new(),
+            };
+            live.window.set_title(&format!("rumoca-render  {}x{}  {rate:.0} fps{told}", size.0, size.1));
+            eprintln!("presented {rate:.0} frames/s at {}x{}{told}", size.0, size.1);
             live.counted = (Instant::now(), 0);
         }
         live.window.request_redraw();
@@ -225,6 +255,23 @@ impl ApplicationHandler for App {
                 if let Err(error) = self.draw() {
                     self.error = Some(error);
                     event_loop.exit();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let name = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => return event_loop.exit(),
+                    Key::Named(NamedKey::Space) => "Space".to_string(),
+                    Key::Named(NamedKey::Tab) => "Tab".into(),
+                    Key::Named(NamedKey::Enter) => "Enter".into(),
+                    Key::Named(NamedKey::ArrowLeft) => "Left".into(),
+                    Key::Named(NamedKey::ArrowRight) => "Right".into(),
+                    Key::Named(NamedKey::ArrowUp) => "Up".into(),
+                    Key::Named(NamedKey::ArrowDown) => "Down".into(),
+                    Key::Character(text) => text.to_string(),
+                    _ => return,
+                };
+                if let Some(Live { scene: Scene::Frame(graph), .. }) = &mut self.live {
+                    graph.key(&name, event.state == ElementState::Pressed, event.repeat);
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {

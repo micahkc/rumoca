@@ -24,6 +24,8 @@ pub struct Primitive {
     pub texture: Option<usize>,
     /// Row of the link this geometry moves with; `None` moves with the body.
     pub link: Option<usize>,
+    /// KHR_materials_unlit: the base color is what the surface shows, such as a photograph of it.
+    pub unlit: bool,
 }
 
 /// How a link node's own axes relate to the body frame its pose describes.
@@ -40,6 +42,8 @@ pub struct Image {
     pub height: u32,
     /// sRGB-encoded RGBA, 8 bits per channel.
     pub rgba: Vec<u8>,
+    /// The asset's sampler clamps at the edges instead of repeating: a tile of a larger picture.
+    pub clamp: bool,
 }
 
 #[derive(Default)]
@@ -93,7 +97,7 @@ fn rgba8(image: &gltf::image::Data) -> Option<Image> {
         Format::R8G8 => pixels.chunks_exact(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
         _ => return None,
     };
-    Some(Image { width: image.width, height: image.height, rgba })
+    Some(Image { width: image.width, height: image.height, rgba, clamp: false })
 }
 
 impl Mesh {
@@ -106,7 +110,7 @@ impl Mesh {
         // convert is replaced by one white texel.
         mesh.images = images
             .iter()
-            .map(|image| rgba8(image).unwrap_or(Image { width: 1, height: 1, rgba: vec![255; 4] }))
+            .map(|image| rgba8(image).unwrap_or(Image { width: 1, height: 1, rgba: vec![255; 4], clamp: false }))
             .collect();
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
         let scene = document.default_scene().or_else(|| document.scenes().next());
@@ -205,6 +209,15 @@ impl Mesh {
             self.vertices.extend_from_slice(&coordinates.get(index).copied().unwrap_or([0.0; 2]));
             self.vertices.extend_from_slice(&colors.get(index).copied().unwrap_or([1.0; 3]));
         }
+        let base_texture = pbr.base_color_texture().map(|info| info.texture());
+        if let Some(texture) = &base_texture {
+            use gltf::texture::WrappingMode::ClampToEdge;
+            if texture.sampler().wrap_s() == ClampToEdge && texture.sampler().wrap_t() == ClampToEdge {
+                if let Some(image) = texture.source().and_then(|source| self.images.get_mut(source.index())) {
+                    image.clamp = true;
+                }
+            }
+        }
         self.primitives.push(Primitive {
             first_index: self.indices.len() as u32,
             index_count: indices.len() as u32,
@@ -212,8 +225,9 @@ impl Mesh {
             color: pbr.base_color_factor(),
             metallic: pbr.metallic_factor(),
             roughness: pbr.roughness_factor(),
-            texture: pbr.base_color_texture().and_then(|info| info.texture().source()).map(|image| image.index()),
+            texture: base_texture.and_then(|texture| texture.source()).map(|image| image.index()),
             link,
+            unlit: material.unlit(),
         });
         self.indices.extend(indices);
     }

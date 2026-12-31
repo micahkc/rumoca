@@ -15,8 +15,11 @@
 //!   `scene.NAME`                  a value from the manifest's `[scene]` table
 //!   `buffer.KERNEL.OUTPUT`        an output of a once-per-frame kernel
 //!   `attribute.position|normal|uv|color`  vertex data (uv and color also in fragments)
-//!   `instance.pose|previousPose|color|metallic|roughness`  per-drawn-primitive data;
-//!                                 `previousPose` is the pose one frame ago
+//!   `instance.pose|previousPose|scale|color|metallic|roughness|unlit`  per-drawn-primitive data;
+//!                                 `previousPose` is the pose one frame ago, `scale` stretches the
+//!                                 mesh along its own axes (1 unless a `[[scatter]]` place says
+//!                                 otherwise), and `unlit` is 1 for a surface whose base color is
+//!                                 what it shows (a photograph)
 //!   `texture.baseColor`           the primitive's base color texture at the vertex uv
 //!   `varying.OUTPUT`              an interpolated output of the pass's vertex kernel
 //!   `texel.TARGET[.rgba][@dx,dy]` a render target at this pixel, optionally offset
@@ -26,12 +29,23 @@
 //!   `quad.TARGET[.rgba]@SOURCE`  the 2x2 texels around that uv, unfiltered
 //! A uv SOURCE may be a sum, `A+B`, of two sources.
 //! `prev.` before `buffer`, `texel` or `sample` reads last frame's contents.
+//!
+//! A world's entities come from a recorded trace or from a live session (`[world.live]`): a model
+//! stepped by `rumoca sim --serve-stdio` as the frames are drawn. A live world can fill scene
+//! values from model variables and feed model inputs from scene values; `[[key]]` entries change
+//! scene values from the keyboard, so a key can reach a kernel or the model alike.
+//!
+//! A `[[scatter]]` entry draws one thing many times: a file of places (position, attitude, scale
+//! and tint each) and the thing's mesh at falling levels of detail. Each frame every place is
+//! drawn at the level its distance from a named scene point calls for. A raster pass may name a
+//! fragment output as `cut`: where it is below one half the fragment is not drawn, which is how a
+//! flat card shows the outline of what is painted on it.
 
 use crate::{
     gpu::Gpu,
     kernel::Kernel,
     mesh::{LinkAxes, Mesh},
-    world::{Snapshot, Trace, REST},
+    world::{Entity, Live, LiveStart, Snapshot, Trace, REST},
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,14 +63,56 @@ pub struct Manifest {
     pub pass: Vec<PassCfg>,
     #[serde(default)]
     pub draw: Vec<DrawCfg>,
+    #[serde(default)]
+    pub scatter: Vec<ScatterCfg>,
     pub world: Option<WorldCfg>,
+    /// Keys that change scene values.
+    #[serde(default)]
+    pub key: Vec<KeyCfg>,
+    /// Scene values shown in the window's title.
+    #[serde(default)]
+    pub readout: Vec<ReadoutCfg>,
+}
+
+/// What a key does to one scalar of a scene value. Give one of `cycle`, `hold`, `add`, `scale`.
+#[derive(Deserialize, Clone)]
+pub struct KeyCfg {
+    /// A character, or `Space`, `Tab`, `Enter`, `Left`, `Right`, `Up`, `Down`.
+    pub key: String,
+    pub scene: String,
+    #[serde(default)]
+    pub index: usize,
+    /// Each press moves to the next of these values.
+    pub cycle: Option<Vec<f32>>,
+    /// The value while the key is down; `release` (default 0) when it comes up.
+    pub hold: Option<f32>,
+    pub release: Option<f32>,
+    /// Each press, and each repeat while held, adds this.
+    pub add: Option<f32>,
+    /// Each press multiplies by this.
+    pub scale: Option<f32>,
+    pub min: Option<f32>,
+    pub max: Option<f32>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct ReadoutCfg {
+    pub label: String,
+    pub scene: String,
+    #[serde(default)]
+    pub index: usize,
+    pub factor: Option<f32>,
+    pub unit: Option<String>,
+    pub digits: Option<usize>,
 }
 
 /// Entities a model publishes through `Rumoca.Simulation.Systems.Render`.
 #[derive(Deserialize)]
 pub struct WorldCfg {
     /// A simulation result holding the Render system's outputs.
-    pub trace: String,
+    pub trace: Option<String>,
+    /// Or the model itself, stepped as the frames are drawn.
+    pub live: Option<LiveCfg>,
     /// The Render system's instance name in the model. Default `render`.
     pub render: Option<String>,
     /// Start over at the end of the trace instead of holding its last row.
@@ -65,6 +121,29 @@ pub struct WorldCfg {
     /// Mesh id, as the model's `meshId` gives it, to its asset.
     #[serde(default)]
     pub mesh: BTreeMap<String, MeshCfg>,
+}
+
+/// A model run by `rumoca sim --serve-stdio`. The rumoca binary and its libraries come from the
+/// environment: `RUMOCA`, `RUMOCA_SRC` and `MSL`, as harness/env.sh sets them.
+#[derive(Deserialize)]
+pub struct LiveCfg {
+    pub file: String,
+    pub model: String,
+    /// Further source roots, besides rumoca's libraries.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    pub solver: Option<String>,
+    /// The solver's step, s.
+    pub step: Option<f64>,
+    /// An empty folder to run in. Default `../out/live/run`.
+    pub folder: Option<String>,
+    /// Scene value to the model variable that fills it each frame. A value of several scalars
+    /// reads `NAME[1]`, `NAME[2]`, ...; a `*` in the name is replaced by the index instead.
+    #[serde(default)]
+    pub scene: BTreeMap<String, String>,
+    /// Model input to the scene value it follows.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +163,15 @@ pub struct FrameCfg {
     pub present: String,
     /// Scene value holding azimuth, elevation, distance, driven by the window.
     pub orbit: Option<String>,
+    /// Scene value that stops a live world's clock while it is above one half.
+    pub pause: Option<String>,
+    /// Scene value giving simulated seconds per second for a live world. Default 1.
+    pub speed: Option<String>,
+    /// The vertex kernels give depth 1 at the nearest and 0 at the farthest, which a float depth
+    /// buffer resolves evenly from the near plane to the horizon; the nearer surface is then the
+    /// one of greater depth.
+    #[serde(default)]
+    pub reverse_depth: bool,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +187,8 @@ pub struct TargetCfg {
     pub format: Option<String>,
     /// Size relative to the frame. Default 1.
     pub scale: Option<f32>,
+    /// Or a size in texels that does not follow the frame.
+    pub size: Option<[u32; 2]>,
     /// Keep last frame's contents readable through `prev.`.
     #[serde(default)]
     pub history: bool,
@@ -116,6 +206,11 @@ pub struct PassCfg {
     pub outputs: BTreeMap<String, Vec<String>>,
     pub depth: Option<String>,
     pub clear: Option<[f64; 4]>,
+    /// What a raster pass draws: `all` (default), `bodies` (the world's entities) or `scenery`
+    /// (the `[[draw]]` and `[[scatter]]` entries).
+    pub draws: Option<String>,
+    /// A fragment kernel output; where it is below one half the fragment is discarded.
+    pub cut: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +221,26 @@ pub struct DrawCfg {
     pub scale: Option<f32>,
 }
 
+/// One thing drawn at many places.
+#[derive(Deserialize)]
+pub struct ScatterCfg {
+    /// The thing at falling levels of detail, nearest first.
+    pub meshes: Vec<String>,
+    /// Little-endian f32 rows of `PLACE_SCALARS`: position in ENU, scalar-first unit quaternion,
+    /// scale along the mesh's own forward, left and up, and a tint that multiplies its colors.
+    pub places: String,
+    /// Distances, m, at which the next mesh takes over: one fewer than `meshes`.
+    #[serde(default)]
+    pub ranges: Vec<f32>,
+    /// Beyond this distance a place is not drawn.
+    pub reach: Option<f32>,
+    /// The scene value whose first three scalars the distances are measured from.
+    pub about: Option<String>,
+}
+
+/// Scalars per place of a scatter.
+const PLACE_SCALARS: usize = 14;
+
 const FRAME: u32 = 0;
 const SCENE: u32 = 1;
 const ONCE: u32 = 2;
@@ -133,8 +248,10 @@ const ONCE_PREV: u32 = 10;
 const TARGET: u32 = 20;
 const TARGET_PREV: u32 = 40;
 const STORE: u32 = 60;
-/// Scalars per drawn primitive: pose, color, metallic, roughness, previous pose.
-const INSTANCE_SCALARS: usize = 20;
+/// Scalars per drawn primitive: pose, color, metallic, roughness, unlit, previous pose, scale.
+const INSTANCE_SCALARS: usize = 24;
+const PREVIOUS_POSE: usize = 14;
+const SCALE: usize = 21;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -327,10 +444,18 @@ impl<'a> Module<'a> {
                         flat(self, "color");
                         vector(n, 4, if fragment { "in.i_color" } else { "in.color" })
                     }
+                    "scale" => {
+                        flat(self, "scale");
+                        vector(n, 3, if fragment { "in.i_scale" } else { "in.scale" })
+                    }
                     "metallic" | "roughness" => {
                         flat(self, "material");
                         let base = if fragment { "in.i_material" } else { "in.material" };
                         one(n, format!("{base}.{}", if name == "metallic" { "x" } else { "y" }))
+                    }
+                    "unlit" => {
+                        flat(self, "material");
+                        one(n, format!("{}.z", if fragment { "in.i_material" } else { "in.material" }))
                     }
                     _ => Err(format!("unknown instance value in `{source}`")),
                 }
@@ -570,13 +695,37 @@ struct Target {
 enum Pass {
     Compute { pipeline: wgpu::ComputePipeline, bind: wgpu::BindGroup, groups: (u32, u32) },
     Raster {
-        pipeline: wgpu::RenderPipeline,
-        bind: wgpu::BindGroup,
+        /// One pipeline, or with `cut` two: what is drawn whole, then what is cut out.
+        variants: Vec<Variant>,
         colors: Vec<String>,
         depth: Option<String>,
         clear: [f64; 4],
         textured: bool,
+        which: Which,
+        /// The depth a pass starts from: that of the farthest point.
+        farthest: f32,
     },
+}
+
+struct Variant {
+    pipeline: wgpu::RenderPipeline,
+    bind: wgpu::BindGroup,
+    /// One per texture of the geometry, when the fragment kernel reads the base color texture.
+    materials: Vec<wgpu::BindGroup>,
+    /// Which primitives it draws: all, or those that are (or are not) cut out.
+    cut: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    All,
+    Bodies,
+    Scenery,
+}
+
+enum Source {
+    Trace(Trace),
+    Live(Box<Live>),
 }
 
 struct Draw {
@@ -588,6 +737,8 @@ struct Draw {
     /// The entity slot, and link row if any, whose pose places this primitive.
     slot: Option<(usize, Option<usize>)>,
     visible: bool,
+    /// Its material's alpha is below one: a pass with `cut` discards its fragments by the kernel's word.
+    cut: bool,
 }
 
 /// One primitive of a loaded asset, positioned in the shared buffers.
@@ -599,8 +750,26 @@ struct Part {
     color: [f32; 4],
     metallic: f32,
     roughness: f32,
+    unlit: bool,
     material: usize,
     link: Option<usize>,
+}
+
+/// One thing at many places: see `ScatterCfg`.
+struct Scatter {
+    places: Vec<[f32; PLACE_SCALARS]>,
+    /// The primitives of each level of detail.
+    levels: Vec<Vec<Part>>,
+    ranges: Vec<f32>,
+    reach: f32,
+    /// Where in the scene values the point distances are measured from is.
+    about: Option<usize>,
+    /// The first of the instance rows kept for this scatter.
+    first: usize,
+    /// The point the places were last sorted about.
+    sorted: Option<[f32; 3]>,
+    /// This frame's draws: a primitive and the instance rows that place it.
+    runs: Vec<(Part, std::ops::Range<u32>)>,
 }
 
 struct Geometry {
@@ -609,10 +778,13 @@ struct Geometry {
     instances: wgpu::Buffer,
     instance_data: Vec<f32>,
     draws: Vec<Draw>,
-    /// One per distinct base color texture; index 0 is plain white.
-    textures: Vec<wgpu::TextureView>,
+    scatters: Vec<Scatter>,
+    /// Triangles in `draws`.
+    fixed_triangles: usize,
+    /// One per distinct base color texture, and whether it clamps at its edges; index 0 is plain white.
+    textures: Vec<(wgpu::TextureView, bool)>,
     sampler: wgpu::Sampler,
-    materials: Vec<Option<wgpu::BindGroup>>,
+    clamped: wgpu::Sampler,
 }
 
 pub struct FrameGraph {
@@ -630,9 +802,13 @@ pub struct FrameGraph {
     pub orbit: Option<String>,
     pub index: u32,
     pub triangles: usize,
-    trace: Option<Trace>,
+    source: Option<Source>,
     /// Entity poses of the frame before, for motion.
     last: Option<Snapshot>,
+    keys: Vec<KeyCfg>,
+    readouts: Vec<ReadoutCfg>,
+    pause: Option<String>,
+    speed: Option<String>,
 }
 
 fn flatten(name: &str, value: &toml::Value, out: &mut Vec<f32>) -> Result<(), String> {
@@ -656,14 +832,23 @@ fn target_format(config: &TargetCfg) -> Result<wgpu::TextureFormat, String> {
 
 /// Box-filtered mip chain, averaged in linear light.
 fn mip_chain(image: &crate::mesh::Image) -> Vec<(u32, u32, Vec<u8>)> {
-    let decode = |c: u8| {
-        let c = f32::from(c) / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    let encode = |c: f32| {
-        let c = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-        (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-    };
+    // Tables: a photograph of a square kilometre is a hundred million texels.
+    let linear: Vec<f32> = (0..256)
+        .map(|c| {
+            let c = c as f32 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        })
+        .collect();
+    const STEPS: usize = 4096;
+    let encoded: Vec<u8> = (0..=STEPS)
+        .map(|i| {
+            let c = i as f32 / STEPS as f32;
+            let c = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+            (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+        })
+        .collect();
+    let decode = |c: u8| linear[c as usize];
+    let encode = |c: f32| encoded[(c.clamp(0.0, 1.0) * STEPS as f32 + 0.5) as usize];
     let mut levels = vec![(image.width, image.height, image.rgba.clone())];
     loop {
         let (width, height, pixels) = levels.last().expect("level 0");
@@ -765,7 +950,10 @@ impl FrameGraph {
         for (index, (name, config)) in manifest.target.iter().enumerate() {
             let format = target_format(config)?;
             let scale = config.scale.unwrap_or(1.0);
-            let size = (((width as f32 * scale).round() as u32).max(1), ((height as f32 * scale).round() as u32).max(1));
+            let size = match config.size {
+                Some([w, h]) => (w.max(1), h.max(1)),
+                None => (((width as f32 * scale).round() as u32).max(1), ((height as f32 * scale).round() as u32).max(1)),
+            };
             let depth = format == wgpu::TextureFormat::Depth32Float;
             let mut usage = wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
@@ -801,27 +989,51 @@ impl FrameGraph {
         }
 
         // Geometry.
-        let trace = match &manifest.world {
+        let source = match &manifest.world {
             Some(world) => {
-                let file = base.join(&world.trace);
-                let trace = Trace::load(&file, world.render.as_deref().unwrap_or("render"), world.repeat)?;
-                eprintln!(
-                    "world {}: {} entities, {} link rows each, {:.2} s",
-                    file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                    trace.entities.len(),
-                    trace.max_links,
-                    trace.duration()
-                );
-                Some(trace)
+                let render = world.render.as_deref().unwrap_or("render");
+                match (&world.trace, &world.live) {
+                    (Some(trace), None) => {
+                        let file = base.join(trace);
+                        let trace = Trace::load(&file, render, world.repeat)?;
+                        eprintln!(
+                            "world {}: {} entities, {} link rows each, {:.2} s",
+                            file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                            trace.entities.len(),
+                            trace.max_links,
+                            trace.duration()
+                        );
+                        Some(Source::Trace(trace))
+                    }
+                    (None, Some(live)) => {
+                        let started = std::time::Instant::now();
+                        let session = Self::session(base, live, render, &scene_slots)?;
+                        eprintln!(
+                            "world {} live: {} entities, {} link rows each, engine {}, ready in {:.1} s",
+                            live.model,
+                            session.entities.len(),
+                            session.max_links,
+                            session.engine,
+                            started.elapsed().as_secs_f64()
+                        );
+                        Some(Source::Live(Box::new(session)))
+                    }
+                    _ => return Err("[world] needs `trace` or `[world.live]`, not both".into()),
+                }
             }
             None => None,
         };
-        let geometry = if manifest.draw.is_empty() && trace.is_none() {
+        let entities: Option<(&[Entity], usize)> = match &source {
+            Some(Source::Trace(trace)) => Some((&trace.entities, trace.max_links)),
+            Some(Source::Live(live)) => Some((&live.entities, live.max_links)),
+            None => None,
+        };
+        let geometry = if manifest.draw.is_empty() && manifest.scatter.is_empty() && entities.is_none() {
             None
         } else {
-            Some(Self::geometry(gpu, base, &manifest.draw, manifest.world.as_ref().zip(trace.as_ref()))?)
+            Some(Self::geometry(gpu, base, &manifest.draw, &manifest.scatter, &scene_slots, manifest.world.as_ref().zip(entities))?)
         };
-        let triangles = geometry.as_ref().map_or(0, |g: &Geometry| g.draws.iter().map(|d| d.index_count as usize / 3).sum());
+        let triangles = geometry.as_ref().map_or(0, |g: &Geometry| g.fixed_triangles);
 
         let world = World { kernels: &kernels, scene: &scene_slots, once: &once_index, targets: &target_info };
         let mut graph = Self {
@@ -839,9 +1051,18 @@ impl FrameGraph {
             orbit: manifest.frame.orbit.clone(),
             index: 0,
             triangles,
-            trace,
+            source,
             last: None,
+            keys: manifest.key.clone(),
+            readouts: manifest.readout.clone(),
+            pause: manifest.frame.pause.clone(),
+            speed: manifest.frame.speed.clone(),
         };
+        for (what, name) in graph.keys.iter().map(|key| ("[[key]]", &key.scene)).chain(graph.readouts.iter().map(|r| ("[[readout]]", &r.scene))) {
+            if !graph.scene_slots.contains_key(name) {
+                return Err(format!("{what} names unknown scene value `{name}`"));
+            }
+        }
         for (number, pass) in manifest.pass.iter().enumerate() {
             let built = graph
                 .pass(gpu, &world, &manifest, pass)
@@ -851,13 +1072,68 @@ impl FrameGraph {
         Ok(graph)
     }
 
-    fn geometry(gpu: &Gpu, base: &Path, draws: &[DrawCfg], world: Option<(&WorldCfg, &Trace)>) -> Result<Geometry, String> {
+    /// Start the model of a live world.
+    fn session(base: &Path, live: &crate::frame::LiveCfg, render: &str, scene: &BTreeMap<String, (usize, usize)>) -> Result<Live, String> {
+        let variable = |name: &str| std::env::var(name).map_err(|_| format!("a live world needs {name} in the environment; run through harness/fly.sh"));
+        let (rumoca, source, library) = (variable("RUMOCA")?, variable("RUMOCA_SRC")?, variable("MSL")?);
+        let absolute = |file: &str| -> Result<String, String> {
+            let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { base.join(file) };
+            let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(path.to_string_lossy().into_owned())
+        };
+        let mut arguments = vec!["sim".to_string(), "--serve-stdio".into(), absolute(&live.file)?, "--model".into(), live.model.clone()];
+        let library = Path::new(&library).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or(library.clone());
+        let mut roots = vec![format!("{source}/modelica"), format!("{source}/modelica/packs"), library];
+        for root in &live.roots {
+            roots.push(absolute(root)?);
+        }
+        for root in roots {
+            arguments.extend(["--source-root".to_string(), root]);
+        }
+        arguments.extend(["--solver".to_string(), live.solver.clone().unwrap_or("rk-like".into())]);
+        arguments.extend(["--dt".to_string(), live.step.unwrap_or(0.005).to_string(), "--t-end".into(), "10".into()]);
+        // The scalars of a scene value, paired with the model names that go with them.
+        let scalars = |value: &str, name: &str| -> Result<Vec<(String, usize)>, String> {
+            let &(start, extent) = scene.get(value).ok_or(format!("[world.live] names unknown scene value `{value}`"))?;
+            Ok((0..extent)
+                .map(|i| {
+                    let name = if name.contains('*') {
+                        name.replace('*', &(i + 1).to_string())
+                    } else if extent == 1 {
+                        name.to_string()
+                    } else {
+                        format!("{name}[{}]", i + 1)
+                    };
+                    (name, start + i)
+                })
+                .collect())
+        };
+        let mut reads = Vec::new();
+        for (value, name) in &live.scene {
+            reads.extend(scalars(value, name)?);
+        }
+        let mut writes = Vec::new();
+        for (name, value) in &live.inputs {
+            writes.extend(scalars(value, name)?);
+        }
+        let folder = base.join(live.folder.as_deref().unwrap_or("../out/live/run"));
+        Live::start(LiveStart { program: Path::new(&rumoca), arguments, folder: &folder, render, reads, writes })
+    }
+
+    fn geometry(
+        gpu: &Gpu,
+        base: &Path,
+        draws: &[DrawCfg],
+        scatter: &[ScatterCfg],
+        scene: &BTreeMap<String, (usize, usize)>,
+        world: Option<(&WorldCfg, (&[Entity], usize))>,
+    ) -> Result<Geometry, String> {
         let device = &gpu.device;
         let (mut vertices, mut indices, mut instances) = (Vec::<f32>::new(), Vec::<u32>::new(), Vec::<f32>::new());
         let mut list = Vec::new();
-        let mut textures = vec![Self::texture(gpu, &crate::mesh::Image { width: 1, height: 1, rgba: vec![255; 4] })];
+        let mut textures = vec![(Self::texture(gpu, &crate::mesh::Image { width: 1, height: 1, rgba: vec![255; 4], clamp: false }), false)];
         // Append an asset to the shared buffers and say where its primitives went.
-        let mut append = |path: &Path, links: &[String], axes: LinkAxes, scale: f32, textures: &mut Vec<wgpu::TextureView>| -> Result<Vec<Part>, String> {
+        let mut append = |path: &Path, links: &[String], axes: LinkAxes, scale: f32, textures: &mut Vec<(wgpu::TextureView, bool)>| -> Result<Vec<Part>, String> {
             let mut mesh = Mesh::load_linked(path, links, axes)?;
             if scale != 1.0 {
                 for vertex in mesh.vertices.chunks_exact_mut(crate::mesh::VERTEX_SCALARS) {
@@ -875,7 +1151,7 @@ impl FrameGraph {
             );
             let texture_base = textures.len();
             for image in &mesh.images {
-                textures.push(Self::texture(gpu, image));
+                textures.push((Self::texture(gpu, image), image.clamp));
             }
             let vertex_base = (vertices.len() / crate::mesh::VERTEX_SCALARS) as i32;
             let index_base = indices.len() as u32;
@@ -889,6 +1165,7 @@ impl FrameGraph {
                     color: primitive.color,
                     metallic: primitive.metallic,
                     roughness: primitive.roughness,
+                    unlit: primitive.unlit,
                     material: primitive.texture.map_or(0, |texture| texture_base + texture),
                     link: primitive.link,
                 })
@@ -906,12 +1183,14 @@ impl FrameGraph {
                 material: part.material,
                 slot,
                 visible: true,
+                cut: part.color[3] < 1.0,
             });
-            // Position, scalar-first quaternion, color, metallic and roughness, then last frame's pose.
+            // Position, scalar-first quaternion, color, metallic, roughness and unlit, then last frame's pose.
             instances.extend(pose);
             instances.extend(part.color);
-            instances.extend([part.metallic, part.roughness]);
+            instances.extend([part.metallic, part.roughness, if part.unlit { 1.0 } else { 0.0 }]);
             instances.extend(pose);
+            instances.extend([1.0; 3]);
         };
         let resolve = |file: &str| -> PathBuf { if Path::new(file).is_absolute() { file.into() } else { base.join(file) } };
         for draw in draws {
@@ -920,10 +1199,10 @@ impl FrameGraph {
                 place(part, draw.pose.unwrap_or(REST), None);
             }
         }
-        if let Some((config, trace)) = world {
+        if let Some((config, (entities, max_links))) = world {
             // Entities that name the same mesh share its vertices.
             let mut loaded: BTreeMap<u32, Vec<Part>> = BTreeMap::new();
-            for (slot, entity) in trace.entities.iter().enumerate() {
+            for (slot, entity) in entities.iter().enumerate() {
                 let Some(mesh) = config.mesh.get(&entity.mesh.to_string()) else {
                     eprintln!("entity {} (slot {}): no [world.mesh.{}]; not drawn", entity.id, slot + 1, entity.mesh);
                     continue;
@@ -934,12 +1213,12 @@ impl FrameGraph {
                         "z-up" => LinkAxes::ZUp,
                         other => return Err(format!("[world.mesh.{}]: unknown axes `{other}`", entity.mesh)),
                     };
-                    if mesh.links.len() > trace.max_links {
+                    if mesh.links.len() > max_links {
                         return Err(format!(
-                            "[world.mesh.{}] names {} links; the trace has {} link rows",
+                            "[world.mesh.{}] names {} links; the model publishes {} link rows",
                             entity.mesh,
                             mesh.links.len(),
-                            trace.max_links
+                            max_links
                         ));
                     }
                     let parts = append(&resolve(&mesh.file), &mesh.links, axes, mesh.scale.unwrap_or(1.0), &mut textures)?;
@@ -950,20 +1229,51 @@ impl FrameGraph {
                 }
             }
         }
+        let mut scatters = Vec::new();
+        for entry in scatter {
+            let path = resolve(&entry.places);
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if bytes.len() % (4 * PLACE_SCALARS) != 0 {
+                return Err(format!("{}: not a whole number of places of {PLACE_SCALARS} f32", path.display()));
+            }
+            let places: Vec<[f32; PLACE_SCALARS]> = bytes
+                .chunks_exact(4 * PLACE_SCALARS)
+                .map(|row| std::array::from_fn(|i| f32::from_le_bytes([row[4 * i], row[4 * i + 1], row[4 * i + 2], row[4 * i + 3]])))
+                .collect();
+            if entry.meshes.is_empty() || entry.ranges.len() + 1 != entry.meshes.len() {
+                return Err(format!("[[scatter]] {}: `ranges` needs one distance fewer than `meshes`", entry.places));
+            }
+            let mut levels = Vec::new();
+            for mesh in &entry.meshes {
+                levels.push(append(&resolve(mesh), &[], LinkAxes::YUp, 1.0, &mut textures)?);
+            }
+            let about = match &entry.about {
+                Some(name) => Some(scene.get(name).filter(|slot| slot.1 >= 3).ok_or(format!("[[scatter]] about `{name}`: no such scene value of three scalars or more"))?.0),
+                None => None,
+            };
+            let most = levels.iter().map(Vec::len).max().unwrap_or(0);
+            let first = instances.len() / INSTANCE_SCALARS;
+            instances.resize(instances.len() + places.len() * most * INSTANCE_SCALARS, 0.0);
+            eprintln!("scatter {}: {} places, {} levels of detail", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), places.len(), levels.len());
+            scatters.push(Scatter { places, levels, ranges: entry.ranges.clone(), reach: entry.reach.unwrap_or(f32::INFINITY), about, first, sorted: None, runs: Vec::new() });
+        }
+        let fixed_triangles = list.iter().map(|d: &Draw| d.index_count as usize / 3).sum();
         let buffer = |label, contents: &[u8], usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
         };
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("base color"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Linear,
-            anisotropy_clamp: 8,
-            ..Default::default()
-        });
-        let materials = (0..textures.len()).map(|_| None).collect();
+        let sampler_with = |mode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("base color"),
+                address_mode_u: mode,
+                address_mode_v: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::FilterMode::Linear,
+                anisotropy_clamp: 16,
+                ..Default::default()
+            })
+        };
+        let (sampler, clamped) = (sampler_with(wgpu::AddressMode::Repeat), sampler_with(wgpu::AddressMode::ClampToEdge));
         if indices.is_empty() {
             return Err("nothing to draw: no [[draw]] entry and no entity with a mesh".into());
         }
@@ -973,9 +1283,11 @@ impl FrameGraph {
             instances: buffer("instances", bytemuck::cast_slice(&instances), wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
             instance_data: instances,
             draws: list,
+            scatters,
+            fixed_triangles,
             textures,
             sampler,
-            materials,
+            clamped,
         })
     }
 
@@ -1162,7 +1474,8 @@ impl FrameGraph {
                     ("prev_r", "vec3<f32>", "in.prev_r"),
                     ("prev_q", "vec4<f32>", "in.prev_q"),
                     ("color", "vec4<f32>", "in.color"),
-                    ("material", "vec2<f32>", "in.material"),
+                    ("material", "vec3<f32>", "in.material"),
+                    ("scale", "vec3<f32>", "in.scale"),
                 ] {
                     if fragment.flats.contains(field) {
                         link += &format!("    @location({location}) @interpolate(flat) i_{field}: {kind},\n");
@@ -1182,13 +1495,25 @@ impl FrameGraph {
                 if colors.is_empty() {
                     return Err("a raster pass needs `outputs`".into());
                 }
-                let fragment_source = format!(
+                // With `cut`, a second entry point discards where the kernel says so. Only primitives
+                // whose material is cut out are drawn with it: a fragment that may be discarded
+                // cannot be skipped early by the depth test, and most of a scene is drawn whole.
+                let mut fragment_source = format!(
                     "{}\n{}\nstruct RumocaLink {{\n    @builtin(position) frag: vec4<f32>,\n{link}}}\nstruct RumocaResult {{\n{results}}}\n\
                      @fragment\nfn fragment(in: RumocaLink) -> RumocaResult {{\n{size_line}{}    var out: RumocaResult;\n{assigns}    return out;\n}}\n",
                     world.kernels[&fragment_name].source,
                     fragment.declarations(&[], None),
                     fragment.body,
                 );
+                if let Some(cut) = &pass.cut {
+                    let (slot, _) = world.kernels[&fragment_name]
+                        .output_span(cut)
+                        .ok_or(format!("fragment kernel `{fragment_name}` has no output `{cut}` to cut by"))?;
+                    fragment_source += &format!(
+                        "@fragment\nfn fragment_cut(in: RumocaLink) -> RumocaResult {{\n{size_line}{}    if (solved_y[{slot}] < 0.5) {{ discard; }}\n    var out: RumocaResult;\n{assigns}    return out;\n}}\n",
+                        fragment.body,
+                    );
+                }
 
                 let mut vertex = Module::new(world, Stage::Vertex);
                 vertex.fill(&vertex_name, &manifest.kernel[&vertex_name])?;
@@ -1200,7 +1525,7 @@ impl FrameGraph {
                 }
                 let vertex_source = format!(
                     "{}\n{}\nstruct RumocaVertex {{\n    @location(0) position: vec3<f32>,\n    @location(1) normal: vec3<f32>,\n    @location(2) uv: vec2<f32>,\n    @location(7) vcolor: vec3<f32>,\n\
-                     @location(3) pose_r: vec3<f32>,\n    @location(4) pose_q: vec4<f32>,\n    @location(5) color: vec4<f32>,\n    @location(6) material: vec2<f32>,\n    @location(8) prev_r: vec3<f32>,\n    @location(9) prev_q: vec4<f32>,\n}}\n\
+                     @location(3) pose_r: vec3<f32>,\n    @location(4) pose_q: vec4<f32>,\n    @location(5) color: vec4<f32>,\n    @location(6) material: vec3<f32>,\n    @location(8) prev_r: vec3<f32>,\n    @location(9) prev_q: vec4<f32>,\n    @location(10) scale: vec3<f32>,\n}}\n\
                      struct RumocaLink {{\n    @builtin(position) frag: vec4<f32>,\n{link}}}\n\
                      @vertex\nfn vertex(in: RumocaVertex) -> RumocaLink {{\n{size_line}{}    var out: RumocaLink;\n\
                      out.frag = vec4<f32>(solved_y[{clip}], solved_y[{}], solved_y[{}], solved_y[{}]);\n{vertex_copies}    return out;\n}}\n",
@@ -1217,69 +1542,82 @@ impl FrameGraph {
                     colors.iter().map(|name| Some(world.targets[name].format.into())).collect();
                 let vertex_attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 7 => Float32x3];
                 let instance_attributes =
-                    wgpu::vertex_attr_array![3 => Float32x3, 4 => Float32x4, 5 => Float32x4, 6 => Float32x2, 8 => Float32x3, 9 => Float32x4];
-                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("raster"),
-                    layout: None,
-                    vertex: wgpu::VertexState {
-                        module: &vertex_shader,
-                        entry_point: Some("vertex"),
-                        buffers: &[
-                            wgpu::VertexBufferLayout {
-                                array_stride: (crate::mesh::VERTEX_SCALARS * 4) as u64,
-                                step_mode: wgpu::VertexStepMode::Vertex,
-                                attributes: &vertex_attributes,
-                            },
-                            wgpu::VertexBufferLayout {
-                                array_stride: (INSTANCE_SCALARS * 4) as u64,
-                                step_mode: wgpu::VertexStepMode::Instance,
-                                attributes: &instance_attributes,
-                            },
-                        ],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &fragment_shader,
-                        entry_point: Some("fragment"),
-                        targets: &color_targets,
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-                    depth_stencil: pass.depth.as_ref().map(|_| wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: true,
-                        depth_compare: wgpu::CompareFunction::Less,
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    multiview: None,
-                    cache: None,
-                });
+                    wgpu::vertex_attr_array![3 => Float32x3, 4 => Float32x4, 5 => Float32x4, 6 => Float32x3, 8 => Float32x3, 9 => Float32x4, 10 => Float32x3];
                 let mut used = vertex.used.clone();
                 used.extend(&fragment.used);
-                let bind = self.bind(gpu, &pipeline.get_bind_group_layout(0), &used, &[], world);
-                if fragment.wants_texture {
-                    let layout = pipeline.get_bind_group_layout(1);
-                    let geometry = self.geometry.as_mut().ok_or("a raster pass needs `[[draw]]` entries")?;
-                    for (index, view) in geometry.textures.iter().enumerate() {
-                        geometry.materials[index] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("material"),
-                            layout: &layout,
-                            entries: &[
-                                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-                                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&geometry.sampler) },
+                let entries: &[(&str, Option<bool>)] = if pass.cut.is_some() { &[("fragment", Some(false)), ("fragment_cut", Some(true))] } else { &[("fragment", None)] };
+                let mut variants = Vec::new();
+                for &(entry, cut) in entries {
+                    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("raster"),
+                        layout: None,
+                        vertex: wgpu::VertexState {
+                            module: &vertex_shader,
+                            entry_point: Some("vertex"),
+                            buffers: &[
+                                wgpu::VertexBufferLayout {
+                                    array_stride: (crate::mesh::VERTEX_SCALARS * 4) as u64,
+                                    step_mode: wgpu::VertexStepMode::Vertex,
+                                    attributes: &vertex_attributes,
+                                },
+                                wgpu::VertexBufferLayout {
+                                    array_stride: (INSTANCE_SCALARS * 4) as u64,
+                                    step_mode: wgpu::VertexStepMode::Instance,
+                                    attributes: &instance_attributes,
+                                },
                             ],
-                        }));
+                            compilation_options: Default::default(),
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &fragment_shader,
+                            entry_point: Some(entry),
+                            targets: &color_targets,
+                            compilation_options: Default::default(),
+                        }),
+                        primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                        depth_stencil: pass.depth.as_ref().map(|_| wgpu::DepthStencilState {
+                            format: wgpu::TextureFormat::Depth32Float,
+                            depth_write_enabled: true,
+                            depth_compare: if manifest.frame.reverse_depth { wgpu::CompareFunction::Greater } else { wgpu::CompareFunction::Less },
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: Default::default(),
+                        multiview: None,
+                        cache: None,
+                    });
+                    let bind = self.bind(gpu, &pipeline.get_bind_group_layout(0), &used, &[], world);
+                    let mut materials = Vec::new();
+                    if fragment.wants_texture {
+                        let layout = pipeline.get_bind_group_layout(1);
+                        let geometry = self.geometry.as_ref().ok_or("a raster pass needs `[[draw]]` entries")?;
+                        for (view, clamp) in &geometry.textures {
+                            let sampler = if *clamp { &geometry.clamped } else { &geometry.sampler };
+                            materials.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("material"),
+                                layout: &layout,
+                                entries: &[
+                                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                                ],
+                            }));
+                        }
                     }
+                    variants.push(Variant { pipeline, bind, materials, cut });
                 }
                 Pass::Raster {
-                    pipeline,
-                    bind,
+                    variants,
                     colors,
                     depth: pass.depth.clone(),
                     clear: pass.clear.unwrap_or([0.0, 0.0, 0.0, 0.0]),
                     textured: fragment.wants_texture,
+                    farthest: if manifest.frame.reverse_depth { 0.0 } else { 1.0 },
+                    which: match pass.draws.as_deref().unwrap_or("all") {
+                        "all" => Which::All,
+                        "bodies" => Which::Bodies,
+                        "scenery" => Which::Scenery,
+                        other => return Err(format!("unknown `draws = \"{other}\"`: expected all, bodies or scenery")),
+                    },
                 }
             }
             other => return Err(format!("unknown pass kind `{other}`")),
@@ -1316,7 +1654,7 @@ impl FrameGraph {
                     compute.set_bind_group(0, bind, &[]);
                     compute.dispatch_workgroups(groups.0, groups.1, 1);
                 }
-                Pass::Raster { pipeline, bind, colors, depth, clear, textured } => {
+                Pass::Raster { variants, colors, depth, clear, textured, which, farthest } => {
                     let attachments: Vec<_> = colors
                         .iter()
                         .map(|name| {
@@ -1336,30 +1674,45 @@ impl FrameGraph {
                         color_attachments: &attachments,
                         depth_stencil_attachment: depth.as_ref().map(|name| wgpu::RenderPassDepthStencilAttachment {
                             view: &self.targets[name].view,
-                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(*farthest), store: wgpu::StoreOp::Store }),
                             stencil_ops: None,
                         }),
                         ..Default::default()
                     });
                     let Some(geometry) = &self.geometry else { continue };
-                    raster.set_pipeline(pipeline);
-                    raster.set_bind_group(0, bind, &[]);
                     raster.set_vertex_buffer(0, geometry.vertices.slice(..));
                     raster.set_vertex_buffer(1, geometry.instances.slice(..));
                     raster.set_index_buffer(geometry.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    let mut bound = usize::MAX;
-                    for draw in geometry.draws.iter().filter(|draw| draw.visible) {
-                        if *textured && bound != draw.material {
-                            if let Some(material) = &geometry.materials[draw.material] {
-                                raster.set_bind_group(1, material, &[]);
+                    for variant in variants {
+                        raster.set_pipeline(&variant.pipeline);
+                        raster.set_bind_group(0, &variant.bind, &[]);
+                        let mut bound = usize::MAX;
+                        let chosen = |draw: &&Draw| match which {
+                            Which::All => true,
+                            Which::Bodies => draw.slot.is_some(),
+                            Which::Scenery => draw.slot.is_none(),
+                        };
+                        let mine = |cut: bool| variant.cut.is_none_or(|wanted| wanted == cut);
+                        for draw in geometry.draws.iter().filter(|draw| draw.visible && mine(draw.cut)).filter(chosen) {
+                            if *textured && bound != draw.material {
+                                raster.set_bind_group(1, &variant.materials[draw.material], &[]);
+                                bound = draw.material;
                             }
-                            bound = draw.material;
+                            raster.draw_indexed(
+                                draw.first_index..draw.first_index + draw.index_count,
+                                draw.base_vertex,
+                                draw.instance..draw.instance + 1,
+                            );
                         }
-                        raster.draw_indexed(
-                            draw.first_index..draw.first_index + draw.index_count,
-                            draw.base_vertex,
-                            draw.instance..draw.instance + 1,
-                        );
+                        if *which != Which::Bodies {
+                            for (part, rows) in geometry.scatters.iter().flat_map(|scatter| &scatter.runs).filter(|(part, _)| mine(part.color[3] < 1.0)) {
+                                if *textured && bound != part.material {
+                                    raster.set_bind_group(1, &variant.materials[part.material], &[]);
+                                    bound = part.material;
+                                }
+                                raster.draw_indexed(part.first_index..part.first_index + part.index_count, part.base_vertex, rows.clone());
+                            }
+                        }
                     }
                 }
             }
@@ -1379,30 +1732,159 @@ impl FrameGraph {
         }
     }
 
-    /// Place the world's entities for `time`. Call once per frame, before `encode`.
-    pub fn advance(&mut self, gpu: &Gpu, time: f32) {
-        let (Some(trace), Some(geometry)) = (&self.trace, &mut self.geometry) else { return };
-        let now = trace.at(f64::from(time));
-        let before = self.last.take().unwrap_or_else(|| now.clone());
-        for draw in &mut geometry.draws {
-            let Some((entity, link)) = draw.slot else { continue };
-            draw.visible = now.shows(entity, link);
-            let at = draw.instance as usize * INSTANCE_SCALARS;
-            geometry.instance_data[at..at + 7].copy_from_slice(&now.pose(entity, link));
-            // A link that was not there last frame has not moved.
-            let previous = if before.shows(entity, link) { before.pose(entity, link) } else { now.pose(entity, link) };
-            geometry.instance_data[at + 13..at + 20].copy_from_slice(&previous);
+    /// Place the world's entities for `time`: read the trace there, or advance the live model to
+    /// it. Call once per frame, before `encode`.
+    pub fn advance(&mut self, gpu: &Gpu, time: f64) -> Result<(), String> {
+        let now = match &mut self.source {
+            Some(Source::Trace(trace)) => Some(trace.at(time)),
+            Some(Source::Live(live)) => Some(live.advance(time, &mut self.scene_values)?),
+            None => None,
+        };
+        let Some(geometry) = &mut self.geometry else { return Ok(()) };
+        // Rows that changed: the entities' are the first of the buffer, the scatters' follow.
+        let fixed_rows = geometry.scatters.first().map_or(geometry.instance_data.len() / INSTANCE_SCALARS, |scatter| scatter.first);
+        let (mut moved, mut sorted) = (false, false);
+        if let Some(now) = now {
+            let before = self.last.take().unwrap_or_else(|| now.clone());
+            for draw in &mut geometry.draws {
+                let Some((entity, link)) = draw.slot else { continue };
+                draw.visible = now.shows(entity, link);
+                let at = draw.instance as usize * INSTANCE_SCALARS;
+                geometry.instance_data[at..at + 7].copy_from_slice(&now.pose(entity, link));
+                // A link that was not there last frame has not moved.
+                let previous = if before.shows(entity, link) { before.pose(entity, link) } else { now.pose(entity, link) };
+                geometry.instance_data[at + PREVIOUS_POSE..at + PREVIOUS_POSE + 7].copy_from_slice(&previous);
+            }
+            self.last = Some(now);
+            moved = true;
         }
-        gpu.queue.write_buffer(&geometry.instances, 0, bytemuck::cast_slice(&geometry.instance_data));
-        self.last = Some(now);
+        // Each place of a scatter at the level of detail its distance calls for. The rows are
+        // written level by level and, within a level, primitive by primitive.
+        let mut scattered = 0;
+        for scatter in &mut geometry.scatters {
+            let about: [f32; 3] = scatter.about.map_or([0.0; 3], |at| [self.scene_values[at], self.scene_values[at + 1], self.scene_values[at + 2]]);
+            let stale = scatter.sorted.is_none_or(|last| (0..3).map(|i| (last[i] - about[i]).powi(2)).sum::<f32>() > 1.0);
+            if stale {
+                let mut chosen: Vec<Vec<usize>> = vec![Vec::new(); scatter.levels.len()];
+                for (index, place) in scatter.places.iter().enumerate() {
+                    let distance = (0..3).map(|i| (place[i] - about[i]).powi(2)).sum::<f32>().sqrt();
+                    if distance <= scatter.reach {
+                        chosen[scatter.ranges.iter().filter(|&&range| distance > range).count()].push(index);
+                    }
+                }
+                scatter.runs.clear();
+                let mut row = scatter.first;
+                for (level, places) in chosen.iter().enumerate() {
+                    if places.is_empty() {
+                        continue;
+                    }
+                    for part in &scatter.levels[level] {
+                        let start = row;
+                        for &index in places {
+                            let place = &scatter.places[index];
+                            let data = &mut geometry.instance_data[row * INSTANCE_SCALARS..(row + 1) * INSTANCE_SCALARS];
+                            data[..7].copy_from_slice(&place[..7]);
+                            for channel in 0..4 {
+                                data[7 + channel] = part.color[channel] * place[10 + channel];
+                            }
+                            data[11..14].copy_from_slice(&[part.metallic, part.roughness, if part.unlit { 1.0 } else { 0.0 }]);
+                            data[PREVIOUS_POSE..PREVIOUS_POSE + 7].copy_from_slice(&place[..7]);
+                            data[SCALE..SCALE + 3].copy_from_slice(&place[7..10]);
+                            row += 1;
+                        }
+                        scatter.runs.push((part.clone(), start as u32..row as u32));
+                    }
+                }
+                scatter.sorted = Some(about);
+                sorted = true;
+            }
+            scattered += scatter.runs.iter().map(|(part, rows)| part.index_count as usize / 3 * rows.len()).sum::<usize>();
+        }
+        self.triangles = geometry.fixed_triangles + scattered;
+        if sorted {
+            gpu.queue.write_buffer(&geometry.instances, 0, bytemuck::cast_slice(&geometry.instance_data));
+        } else if moved {
+            gpu.queue.write_buffer(&geometry.instances, 0, bytemuck::cast_slice(&geometry.instance_data[..fixed_rows * INSTANCE_SCALARS]));
+        }
+        Ok(())
     }
 
-    pub fn render(&mut self, gpu: &Gpu, time: f32) {
-        self.advance(gpu, time);
+    pub fn render(&mut self, gpu: &Gpu, time: f64) -> Result<(), String> {
+        self.advance(gpu, time)?;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.encode(gpu, &mut encoder, time);
+        self.encode(gpu, &mut encoder, time as f32);
         gpu.queue.submit([encoder.finish()]);
         self.index += 1;
+        Ok(())
+    }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self.source, Some(Source::Live(_)))
+    }
+
+    fn scalar(&self, name: &Option<String>) -> Option<f32> {
+        let &(start, _) = self.scene_slots.get(name.as_ref()?)?;
+        Some(self.scene_values[start])
+    }
+
+    /// Whether the manifest's pause value holds a live world's clock.
+    pub fn paused(&self) -> bool {
+        self.scalar(&self.pause).is_some_and(|value| value > 0.5)
+    }
+
+    /// Simulated seconds per second.
+    pub fn speed(&self) -> f64 {
+        f64::from(self.scalar(&self.speed).unwrap_or(1.0))
+    }
+
+    /// Apply the manifest's `[[key]]` entries for a key going down or coming up.
+    pub fn key(&mut self, name: &str, pressed: bool, repeat: bool) {
+        for key in self.keys.clone() {
+            if !key.key.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let Some(&(start, extent)) = self.scene_slots.get(&key.scene) else { continue };
+            if key.index >= extent {
+                continue;
+            }
+            let value = &mut self.scene_values[start + key.index];
+            if let Some(hold) = key.hold {
+                *value = if pressed { hold } else { key.release.unwrap_or(0.0) };
+                continue;
+            }
+            if !pressed {
+                continue;
+            }
+            if let Some(cycle) = &key.cycle {
+                if !repeat && !cycle.is_empty() {
+                    let at = cycle.iter().position(|&c| (c - *value).abs() < 1e-6).map_or(0, |at| (at + 1) % cycle.len());
+                    *value = cycle[at];
+                }
+                continue;
+            }
+            if let Some(add) = key.add {
+                *value += add;
+            }
+            if let Some(scale) = key.scale {
+                if !repeat {
+                    *value *= scale;
+                }
+            }
+            *value = value.clamp(key.min.unwrap_or(f32::MIN), key.max.unwrap_or(f32::MAX));
+        }
+    }
+
+    /// The manifest's readouts as one line.
+    pub fn readouts(&self) -> String {
+        self.readouts
+            .iter()
+            .filter_map(|readout| {
+                let &(start, extent) = self.scene_slots.get(&readout.scene)?;
+                let value = self.scene_values[start + readout.index.min(extent - 1)] * readout.factor.unwrap_or(1.0);
+                Some(format!("{} {:.*}{}", readout.label, readout.digits.unwrap_or(1), value, readout.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default()))
+            })
+            .collect::<Vec<_>>()
+            .join("   ")
     }
 
     /// The presented target as RGBA float pixels, top row first.

@@ -1,0 +1,36 @@
+# A recording for testing localization and mapping: the Sport Cub flying its autopilot's circuit over the
+# hangars of Purdue University Airport, with a camera and an inertial unit. harness/flight_sequence.py reads this.
+name = "cub_apron"
+world = "purdue_apron.world.toml"
+
+[flight]
+file = "modelica/RumocaFlight.mo"
+model = "RumocaFlight.CubOverApron"
+seconds = 400.0          # simulated
+start = 45.0             # the recording begins here, once the autopilot has settled on the route
+step = 0.005             # the simulation's output interval, which is the inertial unit's sample interval
+
+[camera]
+index = 1                # which of the model's cameras
+width = 640
+height = 480
+fov_deg = 60.0           # vertical, of a pinhole camera with this focal length
+rate = 20.0              # frames per second
+
+[light]
+sun = [0.57, -0.57, 0.59]        # toward the sun; it lights the scenery beyond the photographed ground
+sun_radiance = [3.0, 2.9, 2.7]
+white = 1.0                      # radiance a white texel of the photograph stands for
+haze = [1.2e-4, 0.74, 0.80, 0.88]   # fraction of light lost per metre of air, and the radiance of a long path of it
+exposure = 1.0                   # radiance of 1/exposure fills a pixel
+
+# One recording per sensor.
+[sensor.ideal]
+# A pinhole camera that reads all its rows at one instant, without noise: what is left when the sensor is not modeled.
+
+[sensor.real]
+distortion = [-0.28, 0.07, 0.0012, -0.0008, 0.0]   # radial k1 k2, tangential p1 p2, radial k3
+readout_ms = 20.0        # rows are read in turn over this long
+exposure_ms = 3.0        # each row collects light for this long
+well = 10000.0           # electrons that fill a pixel
+read = 6.0               # read noise, electrons
