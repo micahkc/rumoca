@@ -303,6 +303,141 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
   end sunShare;
 
   // ---------------------------------------------------------------------------
+  // The sun's views of the scene: a near one that follows the eye's subject, and a far one that
+  // holds the whole of a patch. What stands in the scene is drawn into both, and every point
+  // then asks them whether something stands between it and the sun.
+
+  function sunBox "Packed: the sun's view of a box, row by row; then the box's center, its right and up axes, and its half-width and half-height"
+    // The center is moved to a whole number of texels across and up, so that a view that follows
+    // something does not make its shadows' edges crawl.
+    input Real center[3]; input Real sun[3] "Toward the sun"; input Real half[2] "m"; input Real reach "Half-depth, m"; input Real texels "Across the map";
+    output Real packed[27];
+  protected Real d[3]; Real s[3]; Real u[3]; Real c[3]; Real tx; Real ty;
+  algorithm
+    d := normalized(sun);
+    s := normalized(cross({0,0,1},d));
+    u := cross(d,s);
+    tx := 2*half[1]/texels;
+    ty := 2*half[2]/texels;
+    c := (floor((center*s)/tx)*tx)*s+(floor((center*u)/ty)*ty)*u+(center*d)*d;
+    packed := cat(1,{s[1]/half[1],s[2]/half[1],s[3]/half[1],-(s*c)/half[1]},
+      {u[1]/half[2],u[2]/half[2],u[3]/half[2],-(u*c)/half[2]},
+      {0.5*d[1]/reach,0.5*d[2]/reach,0.5*d[3]/reach,0.5-0.5*(d*c)/reach},{0,0,0,1},c,s,u,half);
+  end sunBox;
+
+  model SunNear "Evaluated once per frame: the sun's view of the ground around a point"
+    input Real about[7]={0,0,0,1,0,0,0} "A pose; its position is the point";
+    input Real drop=0 "How far the ground is below the point, m";
+    input Real sun[3]={0,-0.8,0.6};
+    input Real reachOut[3]={160,20,600} "Radius of ground held, height of what stands on it, half-depth; m";
+    input Real texels=4096;
+    output Real viewProj[4,4];
+    output Real box[11] "Center, right, up, half-width and half-height";
+  protected
+    function around
+      input Real about[3]; input Real drop; input Real sun[3]; input Real reachOut[3]; input Real texels; output Real packed[27];
+    protected Real d[3];
+    algorithm
+      d := normalized(sun);
+      // A circle of level ground is an ellipse to the sun, as flat as the sun is low.
+      packed := sunBox({about[1],about[2],about[3]-drop+0.5*reachOut[2]},sun,{reachOut[1],reachOut[1]*max(0.2,d[3])+reachOut[2]},reachOut[3],texels);
+    end around;
+    Real packed[27];
+  equation
+    packed=around(about[1:3],drop,sun,reachOut,texels);
+    for i in 1:4 loop
+      for j in 1:4 loop
+        viewProj[i,j]=packed[4*(i-1)+j];
+      end for;
+    end for;
+    box=packed[17:27];
+  end SunNear;
+
+  model SunFar "Evaluated once per frame: the sun's view of a whole patch of ground and what stands on it"
+    input Real bounds[4]={-100,-100,100,100} "West, south, east, north; m";
+    input Real levels[3]={-10,40,2500} "Lowest and highest things, and the half-depth; m";
+    input Real sun[3]={0,-0.8,0.6};
+    input Real texels=4096;
+    output Real viewProj[4,4];
+    output Real box[11];
+  protected
+    function whole
+      input Real bounds[4]; input Real levels[3]; input Real sun[3]; input Real texels; output Real packed[27];
+    protected Real d[3]; Real s[3]; Real u[3]; Real x; Real y; Real z; Real a; Real b; Real sLow; Real sHigh; Real uLow; Real uHigh;
+    algorithm
+      d := normalized(sun);
+      s := normalized(cross({0,0,1},d));
+      u := cross(d,s);
+      sLow := 1e9;
+      sHigh := -1e9;
+      uLow := 1e9;
+      uHigh := -1e9;
+      for i in 1:2 loop
+        for j in 1:2 loop
+          for k in 1:2 loop
+            x := if i == 1 then bounds[1] else bounds[3];
+            y := if j == 1 then bounds[2] else bounds[4];
+            z := if k == 1 then levels[1] else levels[2];
+            a := {x,y,z}*s;
+            b := {x,y,z}*u;
+            sLow := min(sLow,a);
+            sHigh := max(sHigh,a);
+            uLow := min(uLow,b);
+            uHigh := max(uHigh,b);
+          end for;
+        end for;
+      end for;
+      packed := sunBox(0.5*(sLow+sHigh)*s+0.5*(uLow+uHigh)*u,sun,{0.5*(sHigh-sLow),0.5*(uHigh-uLow)},levels[3],texels);
+    end whole;
+    Real packed[27];
+  equation
+    packed=whole(bounds,levels,sun,texels);
+    for i in 1:4 loop
+      for j in 1:4 loop
+        viewProj[i,j]=packed[4*(i-1)+j];
+      end for;
+    end for;
+    box=packed[17:27];
+  end SunFar;
+
+  function casterShare "The share of sunlight that reaches a point past the casters of one of the sun's views: sixteen texels, weighted as a tent"
+    input Real uv[2]; input Real along "How far toward the sun the point is, m"; input Real taps[16]; input Real mapSize;
+    output Real share;
+  protected Real fx; Real fy; Real wx[4]; Real wy[4]; Real hidden;
+  algorithm
+    fx := uv[1]*mapSize-0.5-floor(uv[1]*mapSize-0.5);
+    fy := uv[2]*mapSize-0.5-floor(uv[2]*mapSize-0.5);
+    wx := {1-fx,1,1,fx};
+    wy := {1-fy,1,1,fy};
+    hidden := 0;
+    for j in 1:4 loop
+      for i in 1:4 loop
+        if taps[4*(j-1)+i] > along then
+          hidden := hidden+wx[i]*wy[j]/9;
+        end if;
+      end for;
+    end for;
+    share := 1-min(1,hidden);
+  end casterShare;
+
+  function sceneShare "The share of sunlight that reaches a point past what stands in the scene"
+    // The near view where the point is in it, the far one elsewhere, and a mix at the near one's rim.
+    input Real place[4] "The point's uv in the near view and in the far one, found a little off the surface";
+    input Real along "How far toward the sun the point is, m"; input Real facing "Cosine between the surface normal and the sun";
+    input Real tapsNear[16]; input Real tapsFar[16]; input Real texelNear "m"; input Real texelFar; input Real mapNear; input Real mapFar;
+    output Real share;
+  protected Real rim; Real wNear; Real wFar; Real sNear; Real sFar;
+  algorithm
+    rim := min(min(place[1],1-place[1]),min(place[2],1-place[2]));
+    wNear := smooth(rim/0.06);
+    rim := min(min(place[3],1-place[3]),min(place[4],1-place[4]));
+    wFar := smooth(rim/0.01);
+    sNear := casterShare(place[1:2],along+2*texelNear*abs(facing)+0.02,tapsNear,mapNear);
+    sFar := casterShare(place[3:4],along+2*texelFar*abs(facing)+0.05,tapsFar,mapFar);
+    share := 1-wNear*(1-sNear)-(1-wNear)*wFar*(1-sFar);
+  end sceneShare;
+
+  // ---------------------------------------------------------------------------
   // The sky and the air.
 
   function airMass "Air on a path to space over air straight up, for the cosine of the path's angle from straight up (Kasten and Young, 1989)"
@@ -426,6 +561,43 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
 
   // ---------------------------------------------------------------------------
   // Clouds: one layer, seen from below and as shadows on the ground.
+
+  model Exposure "Evaluated once per frame: how much light the picture takes, following how much there is"
+    // A camera, like an eye, takes more as the day dims, though not so much more that dusk looks
+    // like noon: the light on level ground now is set against the light a mid-afternoon sun gives,
+    // and the exposure makes up `follow` of the difference, in stops.
+    input Real sun[3]={0,-0.8,0.6} "Unit, toward the sun";
+    input Real sunlight[3]={5,5,5};
+    input Real sky[3]={1,1,1} "The sky's irradiance on level ground";
+    input Real outside[3]={5.5,5.5,5.5};
+    input Real eye[3]={0,0,50};
+    input Real datum=180;
+    input Real haze=2e-5;
+    input Real exposure=1 "With the sun 35 degrees up";
+    input Real follow=0.6;
+    input Real white[3]={1,1,1} "The color of a white card now";
+    input Real warmth=0.5 "How much of a low sun's color is left in the picture";
+    output Real gain;
+    output Real balance[3] "What is shown as white";
+  protected
+    Real packed[4];
+    function gainFor
+      input Real sun[3]; input Real sunlight[3]; input Real sky[3]; input Real outside[3]; input Real height; input Real haze;
+      input Real exposure; input Real follow; input Real white[3]; input Real warmth; output Real packed[4];
+    protected Real usual[15]; Real lightNow; Real lightUsual; Real gain;
+    algorithm
+      usual := daylight({0,-0.8192,0.5736},outside,height,haze,{0.2,0.2,0.2});
+      lightUsual := {0.2126,0.7152,0.0722}*(usual[4:6]*0.5736+usual[7:9]);
+      lightNow := {0.2126,0.7152,0.0722}*(sunlight*max(0,sun[3])+sky);
+      gain := exposure*min(16,max(0.5,(lightUsual/max(lightNow,1e-6))^follow));
+      // White is the afternoon's white, moved part of the way to the light's color now.
+      packed := {gain,usual[13]*(white[1]/usual[13])^(1-warmth),usual[14]*(white[2]/usual[14])^(1-warmth),usual[15]*(white[3]/usual[15])^(1-warmth)};
+    end gainFor;
+  equation
+    packed=gainFor(sun,sunlight,sky,outside,max(1,eye[3]+datum),haze,exposure,follow,white,warmth);
+    gain=packed[1];
+    balance=packed[2:4];
+  end Exposure;
 
   function scatter2 "A repeatable value in [0,1) for a point of a grid"
     input Real x; input Real y; output Real v;
@@ -631,6 +803,70 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     packed := {if best[1] > 0 then 1 else 0,best[2],best[3]};
   end leaves;
 
+  model CasterVertex "Vertex kernel of the sun's views of the scene: where a point of a caster is, swayed as the scene's own vertex kernel sways it"
+    input Real position[3]={0,0,0};
+    input Real normal[3]={0,0,1};
+    input Real place[3]={1,1,1};
+    input Real pose[7]={0,0,0,1,0,0,0};
+    input Real scale[3]={1,1,1};
+    input Real baseColor[4]={1,1,1,1};
+    input Real viewProj[4,4]=identity(4);
+    input Real clock=0;
+    input Real wind[2]={0,0};
+    output Real clip[4];
+    output Real world[3];
+    output Real shade[3];
+  protected
+    function placed
+      input Real position[3]; input Real normal[3]; input Real place[3]; input Real pose[7]; input Real scale[3]; input Real alpha;
+      input Real viewProj[4,4]; input Real clock; input Real wind[2]; output Real packed[8];
+    protected Real local[3]; Real world[3]; Real from[3]; Real s; Real seed; Real sway;
+    algorithm
+      local := {scale[1]*position[1],scale[2]*position[2],scale[3]*position[3]};
+      from := {2*place[1]-1,2*place[2]-1,2*place[3]-1};
+      s := sin(from*{12.9898,78.233,37.719})*43758.5453;
+      seed := s-floor(s);
+      sway := if alpha < 0.99 then wind[1]*(local[3]/10)^2*(sin(0.83*clock+0.031*(pose[1]+pose[2]))+0.4*sin(2.1*clock+0.07*pose[1])) else 0;
+      local := local+sway*{0.86,0.5,0}+(if alpha < 0.9 then wind[2]*sin(5.7*clock+40*seed+0.4*pose[1]) else 0)*normal;
+      world := pose[1:3]+rotate(pose[4:7],local);
+      packed := cat(1,viewProj*{world[1],world[2],world[3],1},world,{seed});
+    end placed;
+    Real packed[8];
+  equation
+    packed=placed(position,normal,place,pose,scale,baseColor[4],viewProj,clock,wind);
+    clip=packed[1:4];
+    world=packed[5:7];
+    shade={1,1,packed[8]};
+  end CasterVertex;
+
+  model CasterDepth "Fragment kernel of the sun's views of the scene: how far toward the sun a point of a caster is, and 0 where a card of foliage has no leaf"
+    input Real world[3]={0,0,0};
+    input Real sun[3]={0,-0.8,0.6};
+    input Real baseColor[4]={1,1,1,1};
+    input Real uv[2]={0,0};
+    input Real shade[3]={1,1,0};
+    output Real along;
+    output Real keep;
+  protected
+    function measure
+      input Real world[3]; input Real sun[3]; input Real alpha; input Real uv[2]; input Real seed; output Real packed[2];
+    protected Real cx; Real cy; Real rim; Real h;
+    algorithm
+      // A card stops the share of light its leaves would, cell by cell: the sun's views are too
+      // coarse to show a leaf's outline, and this is drawn for every card the sun sees.
+      cx := floor(8*uv[1]);
+      cy := floor(8*uv[2]);
+      rim := ((cx+0.5-4)^2+(cy+0.5-4)^2)/16;
+      h := scatter2(cx+17.3*seed,cy+3.1*seed);
+      packed := {world*normalized(sun),if alpha < 0.9 and h > 0.62*(1.22-1.12*rim) then 0 else 1};
+    end measure;
+    Real packed[2];
+  equation
+    packed=measure(world,sun,baseColor[4],uv,shade[3]);
+    along=packed[1];
+    keep=packed[2];
+  end CasterDepth;
+
   model Surface "Fragment kernel: what a surface is, for later shading, and where it falls in the sun's view"
     input Real world[3]={0,0,0};
     input Real worldNormal[3]={0,0,1};
@@ -648,6 +884,10 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     input Real up[3]={0,1,0};
     input Real sun[3]={0,-0.8,0.6};
     input Real extent=1;
+    input Real near[11]={0,0,0,1,0,0,0,1,0,1,1} "The sun's near view of the scene: center, right, up, half-width, half-height";
+    input Real far[11]={0,0,0,1,0,0,0,1,0,1,1};
+    input Real mapNear=4096 "Texels across";
+    input Real mapFar=4096;
     output Real albedo[3];
     output Real surface[4] "Metallic; roughness, or for foliage the share of sky light that reaches it; 1 for a photographed surface; and for foliage 1 plus the share of sunlight that reaches it";
     output Real normal[3];
@@ -655,14 +895,24 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     output Real moved[3] "The displacement, passed through";
     output Real light[3] "A uv in the sun's view, and the distance toward the sun from its center";
     output Real keep "0 where a card of foliage has no leaf";
+    output Real sunPlace[4] "A uv in the sun's near view of the scene and one in the far view, of a point two texels off the surface toward the sun";
   protected
+    function sunUv
+      input Real world[3]; input Real toSun[3] "The unit normal, on the sun's side"; input Real box[11]; input Real mapSize; output Real uv[2];
+    protected Real from[3];
+    algorithm
+      from := world+(4*box[10]/mapSize)*toSun-box[1:3];
+      uv := {0.5+0.5*(from*box[4:6])/box[10],0.5-0.5*(from*box[7:9])/box[11]};
+    end sunUv;
     function gather
       input Real world[3]; input Real n[3]; input Real c[4]; input Real t[3]; input Real v[3]; input Real uv[2]; input Real shade[3]; input Real metallic; input Real roughness;
       input Real unlit; input Real displacement[3]; input Real center[3]; input Real right[3]; input Real up[3]; input Real sun[3]; input Real extent;
-      output Real packed[20];
-    protected Real from[3]; Real leaf[3]; Real tone[3]; Real face[3]; Real turn;
+      input Real near[11]; input Real far[11]; input Real mapNear; input Real mapFar;
+      output Real packed[24];
+    protected Real from[3]; Real leaf[3]; Real tone[3]; Real face[3]; Real turn; Real toSun[3];
     algorithm
       from := world-center;
+      toSun := if n*sun < 0 then -normalized(n) else normalized(n);
       leaf := leaves(uv,shade[3]);
       // One leaf is lighter or yellower than the next, and faces its own way.
       turn := scatter2(41*leaf[2],17*leaf[3]);
@@ -671,11 +921,13 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
       packed := cat(1,if c[4] < 0.9 then tone else (if unlit > 0.5 then c[1:3].*t else c[1:3].*t.*v),
         if c[4] < 0.9 then {0,shade[2],0,1+min(1,max(0,shade[1]))} else {metallic,roughness,if unlit > 0.5 then 1 else 0,0},
         if c[4] < 0.9 then face else normalized(n),world,displacement,
-        {0.5+0.5*(from*right)/extent,0.5-0.5*(from*up)/extent,from*normalized(sun)},{if c[4] < 0.9 then leaf[1] else 1});
+        {0.5+0.5*(from*right)/extent,0.5-0.5*(from*up)/extent,from*normalized(sun)},{if c[4] < 0.9 then leaf[1] else 1},
+        sunUv(world,toSun,near,mapNear),sunUv(world,toSun,far,mapFar));
     end gather;
-    Real packed[20];
+    Real packed[24];
   equation
-    packed=gather(world,worldNormal,baseColor,baseTexture,vertexColor,uv,shade,metallic,roughness,unlit,displacement,center,right,up,sun,extent);
+    packed=gather(world,worldNormal,baseColor,baseTexture,vertexColor,uv,shade,metallic,roughness,unlit,displacement,center,right,up,sun,extent,near,far,mapNear,mapFar);
+    sunPlace=packed[21:24];
     albedo=packed[1:3];
     surface=packed[4:7];
     normal=packed[8:10];
@@ -684,6 +936,55 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     light=packed[17:19];
     keep=packed[20];
   end Surface;
+
+  model SunAt "Once a frame: the way to the sun, from where it stands in the sky"
+    input Real angles[2]={267,35} "Round from east toward north, and above the horizon, degrees";
+    output Real direction[3];
+  equation
+    direction={cos(0.017453292519943295*angles[2])*cos(0.017453292519943295*angles[1]),cos(0.017453292519943295*angles[2])*sin(0.017453292519943295*angles[1]),sin(0.017453292519943295*angles[2])};
+  end SunAt;
+
+  model Occlusion "Pixel kernel: how much of the sky over a point is open, past the things that stand close around it"
+    // Sixteen other points of the picture, on a spiral that reaches a hundred pixels out. One that
+    // stands above this point's surface, within reach of it, hides some of its sky: more the
+    // higher it stands and the nearer it is.
+    input Real position[3]={0,0,0};
+    input Real covered=0;
+    input Real normal[3]={0,0,1};
+    input Real eye[3]={0,0,5};
+    input Real taps[64]=zeros(64) "Sixteen points, each with its coverage";
+    input Real radii[16]=ones(16) "How far each is from this pixel, in pixels";
+    input Real basis[9]={1,0,0,0,1,0,0,0,-1};
+    input Real height=720;
+    input Real reach=1.6 "m";
+    output Real open;
+  protected
+    function sky
+      input Real position[3]; input Real covered; input Real normal[3]; input Real eye[3]; input Real taps[64]; input Real radii[16];
+      input Real up[3] "The image's half-height a metre away, as a vector"; input Real height; input Real reach; output Real open;
+    protected Real pixel "What one pixel spans a metre away, m"; Real n[3]; Real far; Real vx; Real vy; Real vz; Real d2; Real c; Real w; Real total; Real hidden;
+    algorithm
+      pixel := 2*sqrt(up*up)/height;
+      n := if normal*(eye-position) < 0 then -normal else normal;
+      far := sqrt((position-eye)*(position-eye));
+      total := 1e-3;
+      hidden := 0;
+      for i in 1:16 loop
+        vx := taps[4*i-3]-position[1];
+        vy := taps[4*i-2]-position[2];
+        vz := taps[4*i-1]-position[3];
+        d2 := vx*vx+vy*vy+vz*vz;
+        c := max(0,(n[1]*vx+n[2]*vy+n[3]*vz)/sqrt(d2+1e-8)-0.12)/0.88;
+        // A ring of the spiral counts while it is within reach of the point, in metres.
+        w := smooth((reach-radii[i]*pixel*far)/(0.4*reach)+1);
+        total := total+w;
+        hidden := hidden+w*c*max(0,1-d2/(reach*reach))*taps[4*i];
+      end for;
+      open := if covered > 0.5 then 1-min(0.85,1.7*hidden/total) else 1;
+    end sky;
+  equation
+    open=sky(position,covered,normal,eye,taps,radii,basis[4:6],height,reach);
+  end Occlusion;
 
   function sunlit "What a metallic-roughness surface returns of sunlight falling on it, per unit of the sun's irradiance, toward the eye"
     input Real n[3] "Unit, facing the eye"; input Real v[3] "Unit, toward the eye"; input Real sun[3];
@@ -716,16 +1017,18 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     input Real row; input Real col; input Real width; input Real height; input Real jitter[2];
     input Real sun[3] "Unit, toward the sun"; input Real outside[3]; input Real sunlight[3]; input Real sky[3]; input Real ground[3];
     input Real light[3]; input Real taps[16]; input Real cover[8]; input Real mapSize; input Real extent;
+    input Real place[4]; input Real tapsNear[16]; input Real tapsFar[16]; input Real texelNear; input Real texelFar; input Real mapNear; input Real mapFar;
     input Real datum; input Real haze; input Real photoGain "What a photograph's linear value is of the surface's reflectance";
     input Real clouds[6];
     input Real body[7] "The aircraft's pose"; input Real propeller[4] "Hub in body axes, and the disc's radius";
+    input Real open "The share of the sky over the point that nothing close by hides";
     output Real packed[8];
   protected
     Real hub[3]; Real axis[3]; Real reach; Real hit[3]; Real out; Real chord; Real solid; Real blade[3]; Real lit; Real toward;
     Real ray[3]; Real radiance[3]; Real clip[4]; Real uv[2]; Real delta[2]; Real valid; Real n[3]; Real v[3];
     Real before[3]; Real nearThen; Real nearNow; Real high; Real far; Real share; Real overcast;
     Real falls[3]; Real a[6]; Real leaves[2]; Real up; Real mirror[3]; Real seen[3]; Real b[6]; Real f0[3];
-    Real rough; Real nv; Real across[3]; Real cloud[4]; Real limb; Real horizon;
+    Real rough; Real nv; Real across[3]; Real cloud[4]; Real limb; Real horizon; Real standing; Real grain;
   algorithm
     far := 1e9;
     // The jitter moved the image by `jitter` pixels, so this pixel saw the point at uv.
@@ -738,7 +1041,10 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
       v := normalized(eye-position);
       far := sqrt((position-eye)*(position-eye));
       overcast := cloudShade(position,sun,clouds);
+      standing := sceneShare(place,position*sun,normal*sun,tapsNear,tapsFar,texelNear,texelFar,mapNear,mapFar);
       share := overcast*sunShare(light,taps,cover,mapSize,extent,n*sun);
+      // A leaf behind other leaves is still lit through them; anything else in shadow is in shadow.
+      share := share*(if foliage > 0.5 then 0.10+0.90*standing else standing);
       up := 0.5+0.5*n[3];
       radiance := {0,0,0};
       if foliage > 0.5 then
@@ -747,14 +1053,20 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
         // by the light that comes through it.
         lit := normal*sun;
         toward := max(0,-(v*sun));
-        falls := share*(foliage-1)*(0.20+0.80*max(0,(lit+0.35)/1.35))*(sunlight.*({1,1,1}+1.2*toward*toward*{0.85,1.0,0.2}))
+        falls := share*(0.45+0.55*(foliage-1))*(0.20+0.80*max(0,(lit+0.35)/1.35))*(sunlight.*({1,1,1}+1.2*toward*toward*{0.85,1.0,0.2}))
           +roughness*((0.5+0.5*normal[3])*sky+(0.5-0.5*normal[3])*0.7*pi*ground);
         radiance := (albedo.*falls)/pi;
       end if;
       if foliage < 0.5 and unlit > 0.5 then
         // A photograph of the ground already holds its daylight: it is shown as level ground lit as it was photographed.
-        falls := share*max(0,sun[3])*sunlight+sky;
-        radiance := (photoGain/pi)*(albedo.*falls);
+        falls := share*max(0,sun[3])*sunlight+open*sky;
+        // A photograph has a tenth of a metre to a texel. Nearer than that shows, the ground gets
+        // the grain a surface has: finer than the photograph, and gone with distance.
+        grain := (0.17*(valueNoise(27*(0.80*position[1]-0.60*position[2]),27*(0.60*position[1]+0.80*position[2]))-0.5)
+          +0.13*(valueNoise(6.1*(0.47*position[1]+0.88*position[2])+11,6.1*(0.47*position[2]-0.88*position[1])+5)-0.5))/(1+(far/40)^2)
+          +0.07*(valueNoise(1.3*(0.95*position[1]+0.31*position[2])+3,1.3*(0.95*position[2]-0.31*position[1])+8)-0.5)/(1+(far/160)^2);
+        grain := grain*(if albedo[2] > 1.06*albedo[1] then 1.7 else 1);
+        radiance := (photoGain/pi)*(1+grain)*(albedo.*falls);
       end if;
       if foliage < 0.5 and unlit < 0.5 then
         rough := max(0.045,roughness);
@@ -769,8 +1081,8 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
         seen := horizon*(outside.*b[1:3])+(1-horizon)*ground;
         seen := (1-rough*rough)*seen+rough*rough*(up*sky/pi+(1-up)*ground);
         radiance := share*(sunlit(n,v,sun,albedo,metallic,roughness).*sunlight)
-          +((1-metallic)/pi)*(albedo.*((0.45+0.55*share)*up*sky+(1-up)*pi*ground))
-          +(f0+(fill(max(1-rough,0.04),3)-f0)*(1-nv)^5).*seen*(0.5+0.5*share);
+          +(open*(1-metallic)/pi)*(albedo.*((0.45+0.55*share)*up*sky+(1-up)*pi*ground))
+          +open*(f0+(fill(max(1-rough,0.04),3)-f0)*(1-nv)^5).*seen*(0.5+0.5*share);
       end if;
       // The air between.
       a := scattered(high,ray,sun,far,haze);
@@ -811,8 +1123,11 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     out := sqrt(hit*hit)/propeller[4];
     if reach > 0 and out < 1 and out > 0.17 and (covered < 0.5 or reach < far) then
       chord := 0.0155*(0.35+2.6*out*(1-out)^0.7)*(1-0.35*out^6);
-      solid := min(1,2*chord/(2*pi*out*propeller[4]));
-      blade := (if out > 0.86 then {0.90,0.53,0.025} else {0.035,0.028,0.022}).*(abs(axis*sun)*cloudShade(hub,sun,clouds)*sunlight+0.5*sky+0.5*pi*ground)/pi;
+      // A lens set for the distance blurs what is this near by its own width: the disc has no hard rim.
+      toward := min(0.5,0.004/propeller[4]+0.02);
+      solid := min(1,2*chord/(2*pi*out*propeller[4]))*smooth((1-out)/toward)*smooth((out-0.17)/toward);
+      toward := smooth((out-0.86)/toward+0.5);
+      blade := ((1-toward)*{0.035,0.028,0.022}+toward*{0.90,0.53,0.025}).*(abs(axis*sun)*cloudShade(hub,sun,clouds)*sunlight+0.5*sky+0.5*pi*ground)/pi;
       radiance := (1-solid)*radiance+solid*blade;
     end if;
     delta := {0,0};
@@ -850,12 +1165,20 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     input Real cover[8]=zeros(8);
     input Real mapSize=1024;
     input Real extent=1;
+    input Real place[4]={-1,-1,-1,-1} "Where the point falls in the sun's near and far views of the scene";
+    input Real tapsNear[16]=fill(-1e6,16);
+    input Real tapsFar[16]=fill(-1e6,16);
+    input Real near[11]={0,0,0,1,0,0,0,1,0,1,1};
+    input Real far[11]={0,0,0,1,0,0,0,1,0,1,1};
+    input Real mapNear=4096;
+    input Real mapFar=4096;
     input Real datum=180;
     input Real haze=2e-5;
     input Real photoGain=1;
     input Real clouds[6]={0,1500,900,3,1,0};
     input Real body[7]={0,0,-1e6,1,0,0,0};
     input Real propeller[4]={0.127,0,0,0.066};
+    input Real open=1;
     output Real radiance[3] "Scene-linear";
     output Real motion[4] "Add the first two to a uv to find it last frame; validity; one over the point's distance from the eye then";
     output Real seen[3] "For next frame's history test: the same uv motion, and one over the distance from the eye now (0 for sky)";
@@ -863,11 +1186,49 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     Real packed[8];
   equation
     packed=outdoorShade(albedo,surface[1],surface[2],surface[3],surface[4],normal,position,covered,moved,eye,previousEye,basis,previous,
-      row,col,width,height,jitter,sun,outside,sunlight,sky,ground,light,taps,cover,mapSize,extent,datum,haze,photoGain,clouds,body,propeller);
+      row,col,width,height,jitter,sun,outside,sunlight,sky,ground,light,taps,cover,mapSize,extent,
+      place,tapsNear,tapsFar,2*near[10]/mapNear,2*far[10]/mapFar,mapNear,mapFar,datum,haze,photoGain,clouds,body,propeller,open);
     radiance=packed[1:3];
     motion=packed[4:7];
     seen={packed[4],packed[5],packed[8]};
   end Shade;
+
+  model Gather "Pixel kernel at half a picture's size: sixteen of its texels, weighted as a bell"
+    // Done again and again, each time on the last result, this is a blur as wide as you like
+    // and round, at the cost of a third of one pass over the picture.
+    input Real taps[48]=zeros(48);
+    output Real mean[3];
+  protected
+    function gather
+      input Real taps[48]; output Real mean[3];
+    protected Real r; Real g; Real b; Real w; Real side[4];
+    algorithm
+      side := {0.125,0.375,0.375,0.125};
+      r := 0;
+      g := 0;
+      b := 0;
+      for j in 1:4 loop
+        for i in 1:4 loop
+          w := side[i]*side[j];
+          r := r+w*taps[12*(j-1)+3*i-2];
+          g := g+w*taps[12*(j-1)+3*i-1];
+          b := b+w*taps[12*(j-1)+3*i];
+        end for;
+      end for;
+      mean := {r,g,b};
+    end gather;
+  equation
+    mean=gather(taps);
+  end Gather;
+
+  model Spread "Pixel kernel: a blurred picture mixed with the wider blur below it, on the way back up to full size"
+    input Real own[3]={0,0,0};
+    input Real wider[3]={0,0,0} "The blur of half this size, read between its texels";
+    input Real share=0.55 "Of the wider one";
+    output Real mixed[3];
+  equation
+    mixed=(1-share)*own+share*wider;
+  end Spread;
 
   model Present "Pixel kernel: balance to daylight, darken the corners as a lens does, tone map and encode for the display"
     input Real radiance[3]={0,0,0};
@@ -877,13 +1238,18 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
     input Real uv[2]={0.5,0.5};
     input Real width=1280;
     input Real height=720;
+    input Real glow[3]=zeros(3) "The picture blurred, narrowly and widely at once";
+    input Real glare=0 "The share of light a lens spreads about where it should fall";
     output Real rgb[3];
   protected
     function shown
-      input Real radiance[3]; input Real white[3]; input Real exposure; input Real vignette; input Real uv[2]; input Real width; input Real height;
+      input Real sharp[3]; input Real white[3]; input Real exposure; input Real vignette; input Real uv[2]; input Real width; input Real height;
+      input Real glow[3]; input Real glare;
       output Real rgb[3];
-    protected Real x; Real y; Real fall;
+    protected Real x; Real y; Real fall; Real radiance[3];
     algorithm
+      // No lens puts all of a point's light on one point: a little lands around it, most of that close by.
+      radiance := (1-glare)*sharp+glare*glow;
       x := (2*uv[1]-1)*width/sqrt(width*width+height*height);
       y := (2*uv[2]-1)*height/sqrt(width*width+height*height);
       // The fourth power of the cosine, scaled so the corner loses the stated share.
@@ -891,6 +1257,6 @@ package RumocaOutdoor "Daylight for a world seen from the air: the sky, the air 
       rgb := RumocaRender.display({radiance[1]/white[1],radiance[2]/white[2],radiance[3]/white[3]},exposure*fall);
     end shown;
   equation
-    rgb=shown(radiance,white,exposure,vignette,uv,width,height);
+    rgb=shown(radiance,white,exposure,vignette,uv,width,height,glow,glare);
   end Present;
 end RumocaOutdoor;

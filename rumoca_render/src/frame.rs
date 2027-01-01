@@ -183,7 +183,7 @@ pub struct KernelCfg {
 
 #[derive(Deserialize, Default)]
 pub struct TargetCfg {
-    /// `rgba16float` (default), `rgba32float` or `depth`.
+    /// `rgba16float` (default), `rgba32float`, `r32float` or `depth`.
     pub format: Option<String>,
     /// Size relative to the frame. Default 1.
     pub scale: Option<f32>,
@@ -206,11 +206,15 @@ pub struct PassCfg {
     pub outputs: BTreeMap<String, Vec<String>>,
     pub depth: Option<String>,
     pub clear: Option<[f64; 4]>,
-    /// What a raster pass draws: `all` (default), `bodies` (the world's entities) or `scenery`
-    /// (the `[[draw]]` and `[[scatter]]` entries).
+    /// What a raster pass draws: `all` (default), `bodies` (the world's entities), `scenery`
+    /// (the `[[draw]]` and `[[scatter]]` entries) or `casters` (the scenery but what says `casts = false`).
     pub draws: Option<String>,
     /// A fragment kernel output; where it is below one half the fragment is discarded.
     pub cut: Option<String>,
+    /// Scene values. A raster pass that names some is drawn on the first frame and after that only
+    /// in frames where one of them has changed: for a view of things that stand still.
+    #[serde(default)]
+    pub refresh: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -219,6 +223,8 @@ pub struct DrawCfg {
     /// Body pose in ENU: position, then a scalar-first unit quaternion.
     pub pose: Option<[f32; 7]>,
     pub scale: Option<f32>,
+    /// False for what a pass that draws `casters` leaves out. Default true.
+    pub casts: Option<bool>,
 }
 
 /// One thing drawn at many places.
@@ -236,6 +242,8 @@ pub struct ScatterCfg {
     pub reach: Option<f32>,
     /// The scene value whose first three scalars the distances are measured from.
     pub about: Option<String>,
+    /// False for what a pass that draws `casters` leaves out. Default true.
+    pub casts: Option<bool>,
 }
 
 /// Scalars per place of a scatter.
@@ -244,10 +252,10 @@ const PLACE_SCALARS: usize = 14;
 const FRAME: u32 = 0;
 const SCENE: u32 = 1;
 const ONCE: u32 = 2;
-const ONCE_PREV: u32 = 10;
-const TARGET: u32 = 20;
-const TARGET_PREV: u32 = 40;
-const STORE: u32 = 60;
+const ONCE_PREV: u32 = 18;
+const TARGET: u32 = 40;
+const TARGET_PREV: u32 = 80;
+const STORE: u32 = 120;
 /// Scalars per drawn primitive: pose, color, metallic, roughness, unlit, previous pose, scale.
 const INSTANCE_SCALARS: usize = 24;
 const PREVIOUS_POSE: usize = 14;
@@ -675,7 +683,11 @@ impl<'a> Module<'a> {
         }
         for (name, format) in writes {
             let index = self.world.targets[name].index;
-            let format = if *format == wgpu::TextureFormat::Rgba32Float { "rgba32float" } else { "rgba16float" };
+            let format = match format {
+                wgpu::TextureFormat::Rgba32Float => "rgba32float",
+                wgpu::TextureFormat::R32Float => "r32float",
+                _ => "rgba16float",
+            };
             text += &format!("@group(0) @binding({}) var out_{name}: texture_storage_2d<{format}, write>;\n", STORE + index);
         }
         if self.wants_texture {
@@ -697,6 +709,9 @@ enum Pass {
     Raster {
         /// One pipeline, or with `cut` two: what is drawn whole, then what is cut out.
         variants: Vec<Variant>,
+        /// Where the scene values of `refresh` are, and what they were when the pass was last drawn.
+        refresh: Vec<(usize, usize)>,
+        drawn: std::cell::RefCell<Option<Vec<f32>>>,
         colors: Vec<String>,
         depth: Option<String>,
         clear: [f64; 4],
@@ -721,6 +736,7 @@ enum Which {
     All,
     Bodies,
     Scenery,
+    Casters,
 }
 
 enum Source {
@@ -739,6 +755,7 @@ struct Draw {
     visible: bool,
     /// Its material's alpha is below one: a pass with `cut` discards its fragments by the kernel's word.
     cut: bool,
+    casts: bool,
 }
 
 /// One primitive of a loaded asset, positioned in the shared buffers.
@@ -751,6 +768,7 @@ struct Part {
     metallic: f32,
     roughness: f32,
     unlit: bool,
+    fixed: bool,
     material: usize,
     link: Option<usize>,
 }
@@ -770,6 +788,7 @@ struct Scatter {
     sorted: Option<[f32; 3]>,
     /// This frame's draws: a primitive and the instance rows that place it.
     runs: Vec<(Part, std::ops::Range<u32>)>,
+    casts: bool,
 }
 
 struct Geometry {
@@ -825,6 +844,7 @@ fn target_format(config: &TargetCfg) -> Result<wgpu::TextureFormat, String> {
     match config.format.as_deref().unwrap_or("rgba16float") {
         "rgba16float" => Ok(wgpu::TextureFormat::Rgba16Float),
         "rgba32float" => Ok(wgpu::TextureFormat::Rgba32Float),
+        "r32float" => Ok(wgpu::TextureFormat::R32Float),
         "depth" => Ok(wgpu::TextureFormat::Depth32Float),
         other => Err(format!("unknown target format `{other}`")),
     }
@@ -1166,6 +1186,7 @@ impl FrameGraph {
                     metallic: primitive.metallic,
                     roughness: primitive.roughness,
                     unlit: primitive.unlit,
+                    fixed: primitive.fixed,
                     material: primitive.texture.map_or(0, |texture| texture_base + texture),
                     link: primitive.link,
                 })
@@ -1174,7 +1195,7 @@ impl FrameGraph {
             indices.extend(mesh.indices);
             Ok(parts)
         };
-        let mut place = |part: &Part, pose: [f32; 7], slot: Option<(usize, Option<usize>)>| {
+        let mut place = |part: &Part, pose: [f32; 7], slot: Option<(usize, Option<usize>)>, casts: bool| {
             list.push(Draw {
                 first_index: part.first_index,
                 index_count: part.index_count,
@@ -1184,6 +1205,7 @@ impl FrameGraph {
                 slot,
                 visible: true,
                 cut: part.color[3] < 1.0,
+                casts,
             });
             // Position, scalar-first quaternion, color, metallic, roughness and unlit, then last frame's pose.
             instances.extend(pose);
@@ -1196,7 +1218,7 @@ impl FrameGraph {
         for draw in draws {
             let parts = append(&resolve(&draw.mesh), &[], LinkAxes::YUp, draw.scale.unwrap_or(1.0), &mut textures)?;
             for part in &parts {
-                place(part, draw.pose.unwrap_or(REST), None);
+                place(part, draw.pose.unwrap_or(REST), None, draw.casts.unwrap_or(true));
             }
         }
         if let Some((config, (entities, max_links))) = world {
@@ -1225,7 +1247,7 @@ impl FrameGraph {
                     loaded.insert(entity.mesh, parts);
                 }
                 for part in &loaded[&entity.mesh] {
-                    place(part, REST, Some((slot, part.link)));
+                    place(part, REST, Some((slot, part.link)), true);
                 }
             }
         }
@@ -1255,7 +1277,7 @@ impl FrameGraph {
             let first = instances.len() / INSTANCE_SCALARS;
             instances.resize(instances.len() + places.len() * most * INSTANCE_SCALARS, 0.0);
             eprintln!("scatter {}: {} places, {} levels of detail", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), places.len(), levels.len());
-            scatters.push(Scatter { places, levels, ranges: entry.ranges.clone(), reach: entry.reach.unwrap_or(f32::INFINITY), about, first, sorted: None, runs: Vec::new() });
+            scatters.push(Scatter { places, levels, ranges: entry.ranges.clone(), reach: entry.reach.unwrap_or(f32::INFINITY), about, first, sorted: None, runs: Vec::new(), casts: entry.casts.unwrap_or(true) });
         }
         let fixed_triangles = list.iter().map(|d: &Draw| d.index_count as usize / 3).sum();
         let buffer = |label, contents: &[u8], usage| {
@@ -1605,8 +1627,14 @@ impl FrameGraph {
                     }
                     variants.push(Variant { pipeline, bind, materials, cut });
                 }
+                let mut refresh = Vec::new();
+                for name in &pass.refresh {
+                    refresh.push(*world.scene.get(name).ok_or(format!("`refresh`: no scene value `{name}`"))?);
+                }
                 Pass::Raster {
                     variants,
+                    refresh,
+                    drawn: std::cell::RefCell::new(None),
                     colors,
                     depth: pass.depth.clone(),
                     clear: pass.clear.unwrap_or([0.0, 0.0, 0.0, 0.0]),
@@ -1616,7 +1644,8 @@ impl FrameGraph {
                         "all" => Which::All,
                         "bodies" => Which::Bodies,
                         "scenery" => Which::Scenery,
-                        other => return Err(format!("unknown `draws = \"{other}\"`: expected all, bodies or scenery")),
+                        "casters" => Which::Casters,
+                        other => return Err(format!("unknown `draws = \"{other}\"`: expected all, bodies, scenery or casters")),
                     },
                 }
             }
@@ -1654,7 +1683,14 @@ impl FrameGraph {
                     compute.set_bind_group(0, bind, &[]);
                     compute.dispatch_workgroups(groups.0, groups.1, 1);
                 }
-                Pass::Raster { variants, colors, depth, clear, textured, which, farthest } => {
+                Pass::Raster { variants, refresh, drawn, colors, depth, clear, textured, which, farthest } => {
+                    if !refresh.is_empty() {
+                        let now: Vec<f32> = refresh.iter().flat_map(|&(start, extent)| self.scene_values[start..start + extent].iter().copied()).collect();
+                        if drawn.borrow().as_ref() == Some(&now) {
+                            continue;
+                        }
+                        *drawn.borrow_mut() = Some(now);
+                    }
                     let attachments: Vec<_> = colors
                         .iter()
                         .map(|name| {
@@ -1691,6 +1727,7 @@ impl FrameGraph {
                             Which::All => true,
                             Which::Bodies => draw.slot.is_some(),
                             Which::Scenery => draw.slot.is_none(),
+                            Which::Casters => draw.slot.is_none() && draw.casts,
                         };
                         let mine = |cut: bool| variant.cut.is_none_or(|wanted| wanted == cut);
                         for draw in geometry.draws.iter().filter(|draw| draw.visible && mine(draw.cut)).filter(chosen) {
@@ -1705,7 +1742,8 @@ impl FrameGraph {
                             );
                         }
                         if *which != Which::Bodies {
-                            for (part, rows) in geometry.scatters.iter().flat_map(|scatter| &scatter.runs).filter(|(part, _)| mine(part.color[3] < 1.0)) {
+                            let casting = *which == Which::Casters;
+                            for (part, rows) in geometry.scatters.iter().filter(|scatter| scatter.casts || !casting).flat_map(|scatter| &scatter.runs).filter(|(part, _)| mine(part.color[3] < 1.0)) {
                                 if *textured && bound != part.material {
                                     raster.set_bind_group(1, &variant.materials[part.material], &[]);
                                     bound = part.material;
@@ -1785,7 +1823,7 @@ impl FrameGraph {
                             let data = &mut geometry.instance_data[row * INSTANCE_SCALARS..(row + 1) * INSTANCE_SCALARS];
                             data[..7].copy_from_slice(&place[..7]);
                             for channel in 0..4 {
-                                data[7 + channel] = part.color[channel] * place[10 + channel];
+                                data[7 + channel] = part.color[channel] * if part.fixed && channel < 3 { 1.0 } else { place[10 + channel] };
                             }
                             data[11..14].copy_from_slice(&[part.metallic, part.roughness, if part.unlit { 1.0 } else { 0.0 }]);
                             data[PREVIOUS_POSE..PREVIOUS_POSE + 7].copy_from_slice(&place[..7]);
@@ -1899,6 +1937,9 @@ impl FrameGraph {
             return Err(format!("target `{name}` is a depth target"));
         }
         let (width, height) = target.size;
+        if target.texture.format() == wgpu::TextureFormat::R32Float {
+            return Err(format!("target `{name}` has one channel; reading it back is not supported"));
+        }
         let half = target.texture.format() == wgpu::TextureFormat::Rgba16Float;
         let bytes = if half { 8 } else { 16 };
         let row = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

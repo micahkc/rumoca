@@ -34,19 +34,31 @@ fovY = 0.80
 onboardFov = 1.0472
 near = 0.08
 # The day. The sun is where the photograph's shadows say it was (world/sun.json).
-sunDirection = [-0.0429, -0.8180, 0.5736]
+sunAngles = [267.0, 35.0]     # where the sun stands: degrees round from east toward north, and above the horizon
 outside = [5.5, 5.5, 5.5]
-haze = 2.0e-5
+haze = 6.0e-5
 datum = 184.7
 groundColor = [0.22, 0.20, 0.15]
 photoGain = 0.62             # what a photograph's linear value is of the surface's reflectance
 clouds = [0.38, 1500.0, 950.0, 4.5, 1.6]   # share of sky, height m, size m, drift east and north m/s
-exposure = 1.0
+exposure = 1.0               # with the sun 35 degrees up
+exposureFollows = 0.6        # of the way, in stops, the exposure goes to make a dimmer or brighter light look the same
+warmth = 0.5                 # of a low sun's color, how much the white balance leaves in the picture
 vignette = 0.22
+glare = 0.07                 # the share of light the lens spreads about
+glareSpread = 0.55           # of that, the share that goes twice as far, and so on outward
 propeller = [0.127, 0.0, -0.001, 0.066]   # hub in body axes and disc radius, m (out/world/cub/cub.json)
 wind = [0.06, 0.012]          # sway of a crown 10 m up and flutter of a leaf, m
 shadowExtent = 1.0
 shadowReach = 2.0
+# The sun's two views of what stands in the scene.
+shadowNear = [150.0, 20.0, 600.0]   # radius of ground about the aircraft, height of what stands on it, half-depth; m
+patch = [-300.0, -400.0, 1200.0, 700.0]
+shadowFar = [-10.0, 40.0, 2500.0]   # lowest and highest things on the patch, half-depth; m
+# The sky a point loses to what stands close by: how far that reaches, m, and how far from a
+# pixel each of the sixteen points looked at is, in pixels (the offsets of [kernel.occlusion]).
+occlusionReach = 1.6
+occlusionRadii = [2.0, 1.41, 3.0, 3.61, 4.12, 5.83, 8.25, 10.3, 13.93, 18.38, 24.17, 31.32, 41.68, 55.32, 73.24, 95.75]
 # Temporal accumulation.
 jitterScale = 1.0
 blend = 0.1
@@ -82,13 +94,16 @@ links = ["propeller", "aileron_left", "aileron_right", "elevator", "rudder"]
 
 [[draw]]
 mesh = "../out/world/purdue_apron/ground.glb"
+casts = false
 [[draw]]
 mesh = "../out/world/purdue_apron/far.glb"
+casts = false
 [[draw]]
 mesh = "../out/world/purdue_apron/buildings.glb"
 
-# The patch's trees, each where the survey found one and as tall and wide (world/stand.py), drawn
-# from world/tree_mesh.py's models at the level of detail their distance from the aircraft calls for.
+# Trees, each where the survey found one and as tall and wide (world/stand.py), drawn from
+# world/tree_mesh.py's models at the level of detail their distance from the aircraft calls for.
+# Those on the patch and close by cast shadows; the scenery's others do not.
 [[scatter]]
 meshes = ["../out/world/trees/oak_0.glb", "../out/world/trees/oak_1.glb", "../out/world/trees/oak_2.glb"]
 places = "../out/world/purdue_apron/trees_oak.places"
@@ -113,6 +128,78 @@ about = "aircraft"
 meshes = ["../out/world/trees/shrub_0.glb", "../out/world/trees/shrub_1.glb", "../out/world/trees/shrub_2.glb"]
 places = "../out/world/purdue_apron/trees_shrub.places"
 ranges = [150.0, 500.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/trees/oak_0.glb", "../out/world/trees/oak_1.glb", "../out/world/trees/oak_2.glb"]
+places = "../out/world/purdue_apron/far_oak.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+casts = false
+[[scatter]]
+meshes = ["../out/world/trees/maple_0.glb", "../out/world/trees/maple_1.glb", "../out/world/trees/maple_2.glb"]
+places = "../out/world/purdue_apron/far_maple.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+casts = false
+[[scatter]]
+meshes = ["../out/world/trees/ash_0.glb", "../out/world/trees/ash_1.glb", "../out/world/trees/ash_2.glb"]
+places = "../out/world/purdue_apron/far_ash.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+casts = false
+[[scatter]]
+meshes = ["../out/world/trees/elm_0.glb", "../out/world/trees/elm_1.glb", "../out/world/trees/elm_2.glb"]
+places = "../out/world/purdue_apron/far_elm.places"
+ranges = [150.0, 500.0]
+about = "aircraft"
+casts = false
+
+# The aircraft the photograph shows parked, each a model set where it stood (world/parked.py).
+[[scatter]]
+meshes = ["../out/world/aircraft/trainer_gold.glb"]
+places = "../out/world/purdue_apron/parked_trainer_gold.places"
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/aircraft/trainer_blue.glb"]
+places = "../out/world/purdue_apron/parked_trainer_blue.places"
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/aircraft/trainer_red.glb"]
+places = "../out/world/purdue_apron/parked_trainer_red.places"
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/aircraft/highwing.glb"]
+places = "../out/world/purdue_apron/parked_highwing.places"
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/aircraft/twin.glb"]
+places = "../out/world/purdue_apron/parked_twin.places"
+about = "aircraft"
+# The cars found in the photograph (world/cars.py), each the color it was.
+[[scatter]]
+meshes = ["../out/world/cars/sedan_0.glb", "../out/world/cars/sedan_1.glb"]
+places = "../out/world/purdue_apron/cars_sedan.places"
+ranges = [110.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/cars/hatch_0.glb", "../out/world/cars/hatch_1.glb"]
+places = "../out/world/purdue_apron/cars_hatch.places"
+ranges = [110.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/cars/suv_0.glb", "../out/world/cars/suv_1.glb"]
+places = "../out/world/purdue_apron/cars_suv.places"
+ranges = [110.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/cars/pickup_0.glb", "../out/world/cars/pickup_1.glb"]
+places = "../out/world/purdue_apron/cars_pickup.places"
+ranges = [110.0]
+about = "aircraft"
+[[scatter]]
+meshes = ["../out/world/cars/van_0.glb", "../out/world/cars/van_1.glb"]
+places = "../out/world/purdue_apron/cars_van.places"
+ranges = [110.0]
 about = "aircraft"
 
 [[key]]
@@ -178,6 +265,32 @@ scene = "clouds"
 index = 0
 cycle = [0.38, 0.6, 0.0, 0.2]
 
+# The sun: lower and higher, and round the sky either way.
+[[key]]
+key = "o"
+scene = "sunAngles"
+index = 1
+add = -2.0
+min = 3.0
+max = 88.0
+[[key]]
+key = "p"
+scene = "sunAngles"
+index = 1
+add = 2.0
+min = 3.0
+max = 88.0
+[[key]]
+key = "["
+scene = "sunAngles"
+index = 0
+add = 5.0
+[[key]]
+key = "]"
+scene = "sunAngles"
+index = 0
+add = -5.0
+
 [[readout]]
 label = "airspeed"
 scene = "airspeed"
@@ -222,23 +335,60 @@ rendered = ["target.radiance.width", "target.radiance.height"]
 kept = "prev.buffer.camera.keep"
 ease = "scene.ease"
 
+[kernel.sunAt]
+model = "RumocaOutdoor.SunAt"
+[kernel.sunAt.inputs]
+angles = "scene.sunAngles"
+
 [kernel.sun]
 model = "RumocaOutdoor.SunView"
 [kernel.sun.inputs]
 body = "scene.aircraft"
-sun = "scene.sunDirection"
+sun = "buffer.sunAt.direction"
 extent = "scene.shadowExtent"
 reach = "scene.shadowReach"
+
+[kernel.sunNear]
+model = "RumocaOutdoor.SunNear"
+[kernel.sunNear.inputs]
+about = "scene.aircraft"
+drop = "scene.aboveGround"
+sun = "buffer.sunAt.direction"
+reachOut = "scene.shadowNear"
+texels = "target.sunNear.width"
+
+[kernel.sunFar]
+model = "RumocaOutdoor.SunFar"
+[kernel.sunFar.inputs]
+bounds = "scene.patch"
+levels = "scene.shadowFar"
+sun = "buffer.sunAt.direction"
+texels = "target.sunFar.width"
 
 [kernel.sky]
 model = "RumocaOutdoor.Daylight"
 [kernel.sky.inputs]
-sunDirection = "scene.sunDirection"
+sunDirection = "buffer.sunAt.direction"
 outside = "scene.outside"
 eye = "buffer.camera.eye"
 datum = "scene.datum"
 haze = "scene.haze"
 groundColor = "scene.groundColor"
+
+[kernel.exposure]
+model = "RumocaOutdoor.Exposure"
+[kernel.exposure.inputs]
+sun = "buffer.sky.sun"
+sunlight = "buffer.sky.sunlight"
+sky = "buffer.sky.sky"
+outside = "scene.outside"
+eye = "buffer.camera.eye"
+datum = "scene.datum"
+haze = "scene.haze"
+exposure = "scene.exposure"
+follow = "scene.exposureFollows"
+white = "buffer.sky.white"
+warmth = "scene.warmth"
 
 [kernel.shadowVertex]
 model = "RumocaRender.MeshVertex"
@@ -254,7 +404,42 @@ model = "RumocaOutdoor.ShadowDepth"
 [kernel.shadowDepth.inputs]
 world = "varying.world"
 center = "buffer.sun.center"
-sun = "scene.sunDirection"
+sun = "buffer.sunAt.direction"
+
+[kernel.casterNear]
+model = "RumocaOutdoor.CasterVertex"
+[kernel.casterNear.inputs]
+position = "attribute.position"
+normal = "attribute.normal"
+place = "attribute.color"
+pose = "instance.pose"
+scale = "instance.scale"
+baseColor = "instance.color"
+viewProj = "buffer.sunNear.viewProj"
+clock = "frame.time"
+wind = "scene.wind"
+
+[kernel.casterFar]
+model = "RumocaOutdoor.CasterVertex"
+[kernel.casterFar.inputs]
+position = "attribute.position"
+normal = "attribute.normal"
+place = "attribute.color"
+pose = "instance.pose"
+scale = "instance.scale"
+baseColor = "instance.color"
+viewProj = "buffer.sunFar.viewProj"
+clock = "frame.time"
+wind = "scene.wind"
+
+[kernel.casterDepth]
+model = "RumocaOutdoor.CasterDepth"
+[kernel.casterDepth.inputs]
+world = "varying.world"
+sun = "buffer.sunAt.direction"
+baseColor = "instance.color"
+uv = "attribute.uv"
+shade = "varying.shade"
 
 [kernel.cover1]
 model = "RumocaOutdoor.ShadowCover"
@@ -284,7 +469,7 @@ previousPose = "instance.previousPose"
 scale = "instance.scale"
 baseColor = "instance.color"
 viewProj = "buffer.camera.viewProj"
-sun = "scene.sunDirection"
+sun = "buffer.sunAt.direction"
 clock = "frame.time"
 wind = "scene.wind"
 
@@ -305,8 +490,25 @@ displacement = "varying.displacement"
 center = "buffer.sun.center"
 right = "buffer.sun.right"
 up = "buffer.sun.up"
-sun = "scene.sunDirection"
+sun = "buffer.sunAt.direction"
 extent = "scene.shadowExtent"
+near = "buffer.sunNear.box"
+far = "buffer.sunFar.box"
+mapNear = "target.sunNear.width"
+mapFar = "target.sunFar.width"
+
+[kernel.occlusion]
+model = "RumocaOutdoor.Occlusion"
+[kernel.occlusion.inputs]
+position = "texel.gPosition.rgb"
+covered = "texel.gPosition.a"
+normal = "texel.gNormal.rgb"
+eye = "buffer.camera.eye"
+taps = ["texel.gPosition.rgba@2,0:4", "texel.gPosition.rgba@-1,1:4", "texel.gPosition.rgba@0,-3:4", "texel.gPosition.rgba@2,3:4", "texel.gPosition.rgba@-4,-1:4", "texel.gPosition.rgba@5,-3:4", "texel.gPosition.rgba@-2,8:4", "texel.gPosition.rgba@-5,-9:4", "texel.gPosition.rgba@13,5:4", "texel.gPosition.rgba@-17,7:4", "texel.gPosition.rgba@10,-22:4", "texel.gPosition.rgba@9,30:4", "texel.gPosition.rgba@-36,-21:4", "texel.gPosition.rgba@54,-12:4", "texel.gPosition.rgba@-42,60:4", "texel.gPosition.rgba@-12,-95:4"]
+radii = "scene.occlusionRadii"
+basis = "buffer.camera.basis"
+height = "pass.height"
+reach = "scene.occlusionReach"
 
 [kernel.shade]
 model = "RumocaOutdoor.Shade"
@@ -337,12 +539,20 @@ cover = ["sample.cover1.rg@texel.gLight.rg:2", "sample.cover2.rg@texel.gLight.rg
          "sample.cover3.rg@texel.gLight.rg:2", "sample.cover4.rg@texel.gLight.rg:2"]
 mapSize = "target.shadow.width"
 extent = "scene.shadowExtent"
+place = "texel.gSun"
+tapsNear = "taps.sunNear.r@texel.gSun.rg"
+tapsFar = "taps.sunFar.r@texel.gSun.ba"
+near = "buffer.sunNear.box"
+far = "buffer.sunFar.box"
+mapNear = "target.sunNear.width"
+mapFar = "target.sunFar.width"
 datum = "scene.datum"
 haze = "scene.haze"
 photoGain = "scene.photoGain"
 clouds = ["scene.clouds:5", "frame.time"]
 body = "scene.aircraft"
 propeller = "scene.propeller"
+open = "texel.occlusion.r"
 
 [kernel.reproject]
 model = "RumocaRender.Reproject"
@@ -376,16 +586,74 @@ jitter = "buffer.camera.jitter"
 sigma = "scene.sigma"
 clampWidth = "scene.clampWidth"
 
+[kernel.glow2]
+model = "RumocaOutdoor.Gather"
+[kernel.glow2.inputs]
+taps = "taps.resolved.rgb@pixel.uv"
+[kernel.glow4]
+model = "RumocaOutdoor.Gather"
+[kernel.glow4.inputs]
+taps = "taps.glow2.rgb@pixel.uv"
+[kernel.glow8]
+model = "RumocaOutdoor.Gather"
+[kernel.glow8.inputs]
+taps = "taps.glow4.rgb@pixel.uv"
+[kernel.glow16]
+model = "RumocaOutdoor.Gather"
+[kernel.glow16.inputs]
+taps = "taps.glow8.rgb@pixel.uv"
+[kernel.glow32]
+model = "RumocaOutdoor.Gather"
+[kernel.glow32.inputs]
+taps = "taps.glow16.rgb@pixel.uv"
+[kernel.glow64]
+model = "RumocaOutdoor.Gather"
+[kernel.glow64.inputs]
+taps = "taps.glow32.rgb@pixel.uv"
+
+[kernel.halo32]
+model = "RumocaOutdoor.Spread"
+[kernel.halo32.inputs]
+own = "texel.glow32.rgb"
+wider = "sample.glow64.rgb@pixel.uv"
+share = "scene.glareSpread"
+[kernel.halo16]
+model = "RumocaOutdoor.Spread"
+[kernel.halo16.inputs]
+own = "texel.glow16.rgb"
+wider = "sample.halo32.rgb@pixel.uv"
+share = "scene.glareSpread"
+[kernel.halo8]
+model = "RumocaOutdoor.Spread"
+[kernel.halo8.inputs]
+own = "texel.glow8.rgb"
+wider = "sample.halo16.rgb@pixel.uv"
+share = "scene.glareSpread"
+[kernel.halo4]
+model = "RumocaOutdoor.Spread"
+[kernel.halo4.inputs]
+own = "texel.glow4.rgb"
+wider = "sample.halo8.rgb@pixel.uv"
+share = "scene.glareSpread"
+[kernel.halo2]
+model = "RumocaOutdoor.Spread"
+[kernel.halo2.inputs]
+own = "texel.glow2.rgb"
+wider = "sample.halo4.rgb@pixel.uv"
+share = "scene.glareSpread"
+
 [kernel.present]
 model = "RumocaOutdoor.Present"
 [kernel.present.inputs]
 radiance = "texel.resolved.rgb"
-white = "buffer.sky.white"
-exposure = "scene.exposure"
+white = "buffer.exposure.balance"
+exposure = "buffer.exposure.gain"
 vignette = "scene.vignette"
 uv = "pixel.uv"
 width = "pass.width"
 height = "pass.height"
+glow = "sample.halo2.rgb@pixel.uv"
+glare = "scene.glare"
 
 [target.shadow]
 format = "rgba32float"
@@ -405,6 +673,21 @@ size = [16, 16]
 [target.cover4]
 format = "rgba32float"
 size = [4, 4]
+[target.sunNear]
+format = "r32float"
+size = [3072, 3072]
+[target.sunNearDepth]
+format = "depth"
+size = [3072, 3072]
+[target.sunFar]
+format = "r32float"
+size = [4096, 4096]
+[target.sunFarDepth]
+format = "depth"
+size = [4096, 4096]
+[target.gSun]
+format = "rgba32float"
+[target.occlusion]
 [target.gAlbedo]
 [target.gSurface]
 [target.gNormal]
@@ -423,8 +706,33 @@ history = true
 format = "rgba32float"
 [target.resolved]
 history = true
+[target.glow2]
+scale = 0.5
+[target.glow4]
+scale = 0.25
+[target.glow8]
+scale = 0.125
+[target.glow16]
+scale = 0.0625
+[target.glow32]
+scale = 0.03125
+[target.glow64]
+scale = 0.015625
+[target.halo2]
+scale = 0.5
+[target.halo4]
+scale = 0.25
+[target.halo8]
+scale = 0.125
+[target.halo16]
+scale = 0.0625
+[target.halo32]
+scale = 0.03125
 [target.color]
 
+[[pass]]
+kind = "once"
+kernel = "sunAt"
 [[pass]]
 kind = "once"
 kernel = "camera"
@@ -433,7 +741,16 @@ kind = "once"
 kernel = "sun"
 [[pass]]
 kind = "once"
+kernel = "sunNear"
+[[pass]]
+kind = "once"
+kernel = "sunFar"
+[[pass]]
+kind = "once"
 kernel = "sky"
+[[pass]]
+kind = "once"
+kernel = "exposure"
 
 [[pass]]
 kind = "raster"
@@ -465,6 +782,29 @@ kernel = "cover4"
 [pass.outputs]
 cover4 = ["cover"]
 
+# What stands in the scene, as the sun sees it: near the aircraft, and over the whole patch.
+[[pass]]
+kind = "raster"
+vertex = "casterNear"
+fragment = "casterDepth"
+depth = "sunNearDepth"
+draws = "casters"
+cut = "keep"
+clear = [-1e6, 0.0, 0.0, 0.0]
+[pass.outputs]
+sunNear = ["along"]
+[[pass]]
+kind = "raster"
+vertex = "casterFar"
+fragment = "casterDepth"
+depth = "sunFarDepth"
+draws = "casters"
+cut = "keep"
+refresh = ["sunAngles", "patch", "shadowFar"]   # nothing on the patch moves but leaves
+clear = [-1e6, 0.0, 0.0, 0.0]
+[pass.outputs]
+sunFar = ["along"]
+
 [[pass]]
 kind = "raster"
 vertex = "vertex"
@@ -478,7 +818,13 @@ gNormal = ["normal"]
 gPosition = ["position"]
 gMoved = ["moved"]
 gLight = ["light"]
+gSun = ["sunPlace"]
 
+[[pass]]
+kind = "pixel"
+kernel = "occlusion"
+[pass.outputs]
+occlusion = ["open"]
 [[pass]]
 kind = "pixel"
 kernel = "shade"
@@ -496,6 +842,61 @@ kind = "pixel"
 kernel = "resolve"
 [pass.outputs]
 resolved = ["resolved"]
+[[pass]]
+kind = "pixel"
+kernel = "glow2"
+[pass.outputs]
+glow2 = ["mean"]
+[[pass]]
+kind = "pixel"
+kernel = "glow4"
+[pass.outputs]
+glow4 = ["mean"]
+[[pass]]
+kind = "pixel"
+kernel = "glow8"
+[pass.outputs]
+glow8 = ["mean"]
+[[pass]]
+kind = "pixel"
+kernel = "glow16"
+[pass.outputs]
+glow16 = ["mean"]
+[[pass]]
+kind = "pixel"
+kernel = "glow32"
+[pass.outputs]
+glow32 = ["mean"]
+[[pass]]
+kind = "pixel"
+kernel = "glow64"
+[pass.outputs]
+glow64 = ["mean"]
+[[pass]]
+kind = "pixel"
+kernel = "halo32"
+[pass.outputs]
+halo32 = ["mixed"]
+[[pass]]
+kind = "pixel"
+kernel = "halo16"
+[pass.outputs]
+halo16 = ["mixed"]
+[[pass]]
+kind = "pixel"
+kernel = "halo8"
+[pass.outputs]
+halo8 = ["mixed"]
+[[pass]]
+kind = "pixel"
+kernel = "halo4"
+[pass.outputs]
+halo4 = ["mixed"]
+[[pass]]
+kind = "pixel"
+kernel = "halo2"
+[pass.outputs]
+halo2 = ["mixed"]
 [[pass]]
 kind = "pixel"
 kernel = "present"

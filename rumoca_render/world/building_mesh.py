@@ -37,7 +37,7 @@ photo = np.load(os.path.join(folder, "photo.npy"), mmap_mode="r")
 texel = (x1 - x0) / photo.shape[1]
 rng = np.random.default_rng(9)
 
-SIDING, SEAM, DOOR, WINDOWS, PLAIN, MEMBRANE = range(6)
+SIDING, SEAM, DOOR, WINDOWS, PLAIN, MEMBRANE, GLASS = range(7)
 TILE = {SIDING: 2.4, SEAM: 1.8, WINDOWS: 3.2, MEMBRANE: 9.0}          # metres a texture covers
 PHOTO_GAIN = 0.62                           # what a photograph's linear value is of the surface's reflectance: the frame's photoGain
 OVERHANG, FASCIA = 0.35, 0.28
@@ -142,7 +142,7 @@ def membrane(size=512):
 
 
 # --- geometry -----------------------------------------------------------------------------------------
-quads = {m: [] for m in range(6)}          # material -> (corners (4,3), uvs (4,2), colors (4,3))
+quads = {m: [] for m in range(7)}          # material -> (corners (4,3), uvs (4,2), colors (4,3))
 
 
 def quad(material, corners, uvs, colors):
@@ -296,12 +296,86 @@ for number, building in enumerate(stand["buildings"]):
                 quad(DOOR, [at(a, y + o * proud, 0.02), at(b, y + o * proud, 0.02), at(b, y + o * proud, rise), at(a, y + o * proud, rise)], [(0, 1), (bays / 2, 1), (bays / 2, 0), (0, 0)], door_tone)
 
 # --- write --------------------------------------------------------------------------------------------
+# --- towers --------------------------------------------------------------------------------------------
+# A shaft, a gallery round its head, a cab of glass leaning out under a roof, and masts on that.
+for tower in stand.get("towers", []):
+    middle, H, R = np.array([tower["east"], tower["north"], tower["base"] - 0.15]), tower["top"] + 0.15, tower["radius"]
+    SIDES = 6
+    corner = lambda k, r, z, phase=0.0: middle + np.array([r * np.cos(2 * np.pi * (k + phase) / SIDES), r * np.sin(2 * np.pi * (k + phase) / SIDES), z])
+    blank = np.zeros((4, 2))
+
+    def band(material, r_low, z_low, r_high, z_high, low, high=None):
+        for k in range(SIDES):
+            quad(material, [corner(k, r_low, z_low), corner(k + 1, r_low, z_low), corner(k + 1, r_high, z_high), corner(k, r_high, z_high)], blank, [low, low, low if high is None else high, low if high is None else high])
+
+    def disc(r, z, tone, inner=0.0):
+        for k in range(SIDES):
+            quad(PLAIN, [corner(k, r, z), corner(k + 1, r, z), corner(k + 1, inner, z), corner(k, inner, z)], blank, tone)
+
+    concrete, dark, pale = np.array([0.60, 0.59, 0.56]) ** 2.2, np.array([0.13, 0.14, 0.15]), np.array([0.78, 0.78, 0.76]) ** 2.2
+    glass = np.array([0.035, 0.060, 0.070])
+    shaft, neck, floor, sill, head = 0.50 * R, H - 4.4, H - 3.3, H - 2.35, H - 0.60
+    # The shaft, cast in lifts: each a little different, with a joint between.
+    lifts = max(2, int(round(neck / 3.2)))
+    for k in range(lifts):
+        z0, z1 = neck * k / lifts, neck * (k + 1) / lifts
+        tone = concrete * (0.90 + 0.10 * k / lifts) * rng.uniform(0.96, 1.03)
+        band(PLAIN, shaft, z0, shaft, z1 - 0.06, tone)
+        band(PLAIN, shaft - 0.03, z1 - 0.06, shaft - 0.03, z1, concrete * 0.55)
+    # A door at its foot and a slit window in every other lift, on one face.
+    face = lambda u, z, out=0.03: (1 - u) * corner(4, shaft + out, z) + u * corner(5, shaft + out, z)
+    quad(PLAIN, [face(0.36, 0.0), face(0.64, 0.0), face(0.64, 2.1), face(0.36, 2.1)], blank, dark * 1.6)
+    for k in range(1, lifts, 2):
+        z0 = neck * (k + 0.3) / lifts
+        quad(GLASS, [face(0.44, z0), face(0.56, z0), face(0.56, z0 + 1.3), face(0.44, z0 + 1.3)], blank, glass)
+    # The head: out from the shaft to the gallery's floor, the floor, and its rail.
+    band(PLAIN, shaft, neck, 1.10 * R, floor - 0.25, concrete * 0.80, concrete * 0.92)
+    band(PLAIN, 1.10 * R, floor - 0.25, 1.10 * R, floor, concrete * 0.70)
+    disc(1.10 * R, floor, concrete * 0.75, 0.70 * R)
+    for z in (floor + 0.55, floor + 1.05):
+        band(PLAIN, 1.08 * R, z - 0.025, 1.08 * R, z + 0.025, dark * 2.0)
+    for k in range(SIDES):
+        for u in (0.0, 1 / 3, 2 / 3):
+            a, b = corner(k, 1.08 * R, 0.0), corner(k + 1, 1.08 * R, 0.0)
+            foot, along = (1 - u) * a + u * b, (b - a) / np.linalg.norm(b - a)
+            quad(PLAIN, [foot - 0.025 * along + [0, 0, floor], foot + 0.025 * along + [0, 0, floor], foot + 0.025 * along + [0, 0, floor + 1.05], foot - 0.025 * along + [0, 0, floor + 1.05]], blank, dark * 2.0)
+    # The cab: a sill, then glass leaning out to the roof, with a post at each corner and two between.
+    lean = lambda z: R * (0.74 + 0.16 * (z - floor) / (head - floor))
+    band(PLAIN, lean(floor), floor, lean(sill), sill, pale * 0.80, pale * 0.90)
+    band(GLASS, lean(sill), sill, lean(head), head, glass)
+    for k in range(SIDES):
+        for u in (0.0, 1 / 3, 2 / 3, 1.0):
+            wide = 0.07 if u in (0.0, 1.0) else 0.045
+            low_a, low_b, high_a, high_b = corner(k, lean(sill) + 0.02, sill), corner(k + 1, lean(sill) + 0.02, sill), corner(k, lean(head) + 0.02, head), corner(k + 1, lean(head) + 0.02, head)
+            along = (low_b - low_a) / np.linalg.norm(low_b - low_a)
+            low, high = (1 - u) * low_a + u * low_b, (1 - u) * high_a + u * high_b
+            shift = wide * (1 if u == 0.0 else -1 if u == 1.0 else 0)
+            quad(PLAIN, [low + (shift - wide) * along, low + (shift + wide) * along, high + (shift + wide) * along, high + (shift - wide) * along], blank, dark * 1.5)
+    # What is inside shows dimly through the glass: a floor and a console's worth of dark.
+    disc(lean(sill) - 0.05, sill + 0.02, dark)
+    # The roof, with its edge, and the masts and the beacon it carries.
+    disc(1.02 * R, head, pale * 0.55)
+    band(PLAIN, 1.02 * R, head, 1.04 * R, H - 0.18, pale * 0.85)
+    band(PLAIN, 1.04 * R, H - 0.18, 0.2 * R, H, pale, pale * 1.04)
+    disc(0.2 * R, H, pale * 1.04)
+    for east, north, rise, thick in ((0.45 * R, 0.30 * R, 3.6, 0.045), (-0.50 * R, 0.10 * R, 2.2, 0.03), (0.05 * R, -0.55 * R, 1.4, 0.03)):
+        foot = middle + [east, north, H - 0.1]
+        for dx, dy in ((1, 0), (0, 1)):
+            side = np.array([dx, dy, 0.0]) * thick
+            quad(PLAIN, [foot - side, foot + side, foot + side + [0, 0, rise], foot - side + [0, 0, rise]], blank, pale * 0.9)
+    lamp = middle + [0.0, 0.0, H]
+    for k in range(4):
+        a, b = 0.28 * np.array([np.cos(np.pi / 2 * k + 0.6), np.sin(np.pi / 2 * k + 0.6), 0]), 0.28 * np.array([np.cos(np.pi / 2 * (k + 1) + 0.6), np.sin(np.pi / 2 * (k + 1) + 0.6), 0])
+        quad(PLAIN, [lamp + a, lamp + b, lamp + b + [0, 0, 0.55], lamp + a + [0, 0, 0.55]], blank, np.array([0.55, 0.08, 0.06]) if k % 2 else pale)
+    quad(PLAIN, [lamp + [0.2, 0.2, 0.55], lamp + [-0.2, 0.2, 0.55], lamp + [-0.2, -0.2, 0.55], lamp + [0.2, -0.2, 0.55]], blank, dark * 2)
+
 out = glb.File()
 out.repeat = True
 out.images = [encoded(siding()), encoded(seam()), encoded(door()), encoded(windows()), encoded(membrane())]
 out.materials = [glb.Material("ribbed metal siding", (1, 1, 1, 1), 0.0, 0.55, image=0), glb.Material("standing-seam roof", (1, 1, 1, 1), 0.0, 0.42, image=1),
                  glb.Material("hangar door", (1, 1, 1, 1), 0.0, 0.5, image=2), glb.Material("panel wall with windows", (1, 1, 1, 1), 0.0, 0.6, image=3),
-                 glb.Material("trim and roof plant", (1, 1, 1, 1), 0.0, 0.7), glb.Material("roof membrane", (1, 1, 1, 1), 0.0, 0.8, image=4)]
+                 glb.Material("trim and roof plant", (1, 1, 1, 1), 0.0, 0.7), glb.Material("roof membrane", (1, 1, 1, 1), 0.0, 0.8, image=4),
+                 glb.Material("glass", (1, 1, 1, 1), 0.0, 0.06)]
 parts = []
 for material, items in quads.items():
     if not items:
@@ -315,4 +389,4 @@ for material, items in quads.items():
 out.nodes.append(glb.Node("buildings", parts))
 path = os.path.join(folder, "buildings.glb")
 glb.write(path, out)
-print(f"buildings.glb: {len(stand['buildings'])} buildings as {sum(kinds.values())} boxes ({', '.join(f'{v} {k}' for k, v in kinds.items())}), {out.triangles():,} triangles, {os.path.getsize(path) / 1e3:.0f} kB")
+print(f"buildings.glb: {len(stand['buildings'])} buildings as {sum(kinds.values())} boxes ({', '.join(f'{v} {k}' for k, v in kinds.items())}), {len(stand.get('towers', []))} towers, {out.triangles():,} triangles, {os.path.getsize(path) / 1e3:.0f} kB")

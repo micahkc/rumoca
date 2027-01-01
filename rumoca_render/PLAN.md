@@ -801,3 +801,72 @@ Next for this goal, in order:
    sky work is done only where it is needed: the route back to 60 a second at 4K.
 5. The remaining items of section 18: ground contact, ambient occlusion and bloom,
    detail below 10 cm, and the join to the CUDA sensor side.
+
+## 20. One sun that lights and shadows everything: results (stated and built 2026-12-31)
+
+Asked for: planes at the airport as models, and everything more real, to the standard of
+an offline renderer: light scattering from a sun that emits, shadows. Built in
+`modelica/RumocaOutdoor.mo` (`SunAt`, `SunNear`, `SunFar`, `CasterVertex`, `CasterDepth`,
+`Occlusion`, `Gather`, `Spread`, and the shadow, occlusion and grain terms of `Surface`,
+`Shade` and `Present`), `world/parked.py`, `world/aircraft_mesh.py`, `world/shapes.py`,
+the tower and photograph-shadow parts of `world/stand.py`, `world/building_mesh.py` and
+`world/ground_mesh.py`, and the host (`casts`, `refresh`, `r32float`). This did items 2
+(aircraft, tower) and 3 of section 19's list and the occlusion and bloom of item 5.
+
+What holds:
+
+- **Two sun views are enough for an airfield.** A 3072 map of 150 m round the aircraft,
+  drawn every frame and moved in whole texels, and a 4096 map of the patch drawn only when
+  the sun moves, cost 2.5 ms together at 1080p. Read with sixteen texels each, they give
+  shadows of leaves, struts and hangars in one picture.
+- **A photograph must lose its own shadows before a renderer casts any.** Predicting them
+  from the buildings and the photograph's sun, then confirming each with the photograph's
+  darkness, removes them without touching dark ground that was never in shade. The same
+  step measures what shade is worth on the day: 0.20, 0.25, 0.32 of sunlit ground.
+- **A thing in a photograph can be found by what it is shaped like.** An aircraft from
+  above is the shape that mirrors about a line, with a wing across it: that finds 36 of
+  them with their headings, where brightness and size alone found hangar clutter.
+- **Glare needs no threshold.** Spreading a fixed 7% of all light through a pyramid of
+  blurs gives the sun its glow and leaves the rest of the picture alone, because only the
+  sun is thousands of times brighter than what is beside it.
+- **The sun as two angles in the scene** makes the time of day a key press: sky, sunlight
+  color and both shadow views follow with nothing else told.
+
+What it found:
+
+- **A kernel that cannot branch pays for its worst case everywhere.** The casters' first
+  version ran the leaf pattern of the color pass for every texel of the sun views: 18 ms.
+  A separate, lean vertex kernel and a one-hash leaf pattern were the fix, not a setting.
+- **Shade without bounced light is too dark and too blue** against the photograph's own
+  measure. More haze helps and is the wrong tool.
+- **The frame is now 13 ms at 1080p and 35 ms at 4K**: 60 a second at 1080p and 1440p on
+  this laptop, not at 4K.
+
+Later the same day, after "keep improving it; look online for meshes if you want them":
+
+- **Cars** (item 3 below): 622 found in the photograph by their shadows and set as models
+  in their own colors (`world/cars.py`, `world/car_mesh.py`). Free models were looked for
+  first: the CC0 car kits are toys in style and the CC0 libraries with realistic scans
+  have no vehicles, so the cars are built here like the aircraft. What a library does have
+  that this needs is ground and wall materials; that is item 6 and wants image targets
+  with mip levels in the host.
+- **Exposure** (item 2 below): a kernel sets the picture's gain and white from the light
+  on level ground, so a low sun is an evening. The hours of a day as a clip is not made:
+  a still takes a start of the host each, and a clip wants the sun's angles as an input
+  that changes over a run.
+- **Shade against the photograph** (item 1 below) is less sure a fault than it was written
+  up as: a clear sky gives about the shade that is rendered, and the photograph's lighter
+  shade may be its processing. Bounce is still missing, and is no longer first.
+- The frame is 14.7 ms at 1080p with the cars.
+
+Next for this goal, in order:
+
+1. Light that bounces: one bounce of sunlight off the ground and walls into shade, so that
+   shade matches the photograph's measure and haze can go back to what the air has.
+2. Exposure that follows the light, so that a low sun is a sunset and not a dark picture;
+   then the hours of a day as a clip.
+3. Vehicles as models, the remaining aircraft, fences and light poles.
+4. Watch it on the display; fix what motion shows.
+5. Real branches in kernels, the route back to 60 a second at 4K (section 19, item 4).
+6. Ground contact, detail below 10 cm from real materials, and the join to the CUDA sensor
+   side.

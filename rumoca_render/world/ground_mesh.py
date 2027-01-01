@@ -16,7 +16,7 @@ blocks under it as one part.
 Both files mark photographed surfaces as unlit (KHR_materials_unlit): the photograph already holds
 the light of the day it was taken. Buildings and trees are not in this mesh: they are drawn as
 themselves (world/building_mesh.py, world/tree_mesh.py), and the photograph of each lies flat
-under it. The trees' shadows are darkened into the photograph. The scenery's photographs were
+under it. The shadows the buildings cast on the day of the photograph are taken out of it. The scenery's photographs were
 taken in summer and the patch's with the grass dormant; unless --season photo is given, the
 patch's growth is shown in the scenery's colors (see in_season)."""
 import argparse
@@ -185,23 +185,59 @@ def in_season(photo):
     return out
 
 
-def shaded(photo):
-    """Darken the photograph, in place, where the trees that now stand on the patch shade the ground
-    (world/stand.py's shade.png): the photograph was taken with their branches bare."""
+def cleared(photo):
+    """Paint the pavement over each parked aircraft and each car and its shadow, in place
+    (world/parked.py's parked.npz, world/cars.py's cars.npz): a model stands there now, and would
+    otherwise stand on a picture of itself."""
+    grain = np.random.default_rng(3)
+    covers = []
+    for name in ("parked.npz", "cars.npz"):
+        if os.path.exists(os.path.join(folder, name)):
+            marked = np.load(os.path.join(folder, name))
+            covers += [(r0, c0, marked[f"cover{index}"]) for index, (r0, c0) in enumerate(marked["corners"])]
+    # A tower's cab too: the photograph shows it from above, lying where the tower's foot is.
+    texel = (x1 - x0) / photo.shape[1]
+    for tower in json.load(open(os.path.join(folder, "stand.json"))).get("towers", []):
+        reach = int((1.2 * tower["radius"] + 3.0) / texel)
+        r0, c0 = int((y1 - tower["north"]) / texel) - reach, int((tower["east"] - x0) / texel) - reach
+        if r0 < 0 or c0 < 0 or r0 + 2 * reach + 1 > photo.shape[0] or c0 + 2 * reach + 1 > photo.shape[1]:
+            continue
+        rr, cc = np.mgrid[-reach:reach + 1, -reach:reach + 1]
+        covers.append((r0, c0, (np.hypot(rr, cc) <= reach).astype(np.uint8)))
+    for r0, c0, cover in covers:
+        rows, columns = np.nonzero(cover)
+        if len(rows) == 0:
+            continue
+        a, b = max(0, rows.min() - 16), min(cover.shape[0], rows.max() + 17)
+        c, d = max(0, columns.min() - 16), min(cover.shape[1], columns.max() + 17)
+        window = photo[r0 + a:r0 + b, c0 + c:c0 + d]
+        mask = np.ascontiguousarray(cover[a:b, c:d])
+        filled = cv2.inpaint(np.ascontiguousarray(window), mask, 5, cv2.INPAINT_TELEA).astype(np.float32)
+        # Pavement is not smooth: give what was painted in the grain of what is around it.
+        rough = np.asarray(window, np.float32) - cv2.GaussianBlur(np.asarray(window, np.float32), (0, 0), 2.0)
+        spread = float(np.std(rough[mask == 0])) if (mask == 0).any() else 2.0
+        noise = cv2.GaussianBlur(grain.normal(0, 1, mask.shape).astype(np.float32), (0, 0), 0.8) * 2.2 * min(spread, 6.0)
+        filled += noise[..., None]
+        soft = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 1.5)[..., None]
+        window[:] = np.clip(window * (1 - soft) + filled * soft, 0, 255).astype(np.uint8)
+
+
+def unshaded(photo):
+    """Take the buildings' shadows out of the photograph, in place: where world/stand.py found ground
+    in shade (shade.png), make it as bright as the sunlit ground beside it. Whoever draws the
+    patch casts the shadows again, from wherever its sun stands."""
     path = os.path.join(folder, "shade.png")
     if not os.path.exists(path):
         return
     shade = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
-    # What shaded ground shows of what lit ground does, a little less under leaves than beside a wall.
-    kept = 0.85 * json.load(open(os.path.join(folder, "sun.json"))).get("shadow_to_lit_luminance", 0.6)
+    ratio = np.array(json.load(open(os.path.join(folder, "stand.json"))).get("shade_of_sunlit", [0.4, 0.42, 0.48]), np.float32)
     rows, columns = photo.shape[:2]
     for start in range(0, rows, 1024):
         stop = min(rows, start + 1024)
         a, b = int(start * shade.shape[0] / rows), min(shade.shape[0], int(np.ceil(stop * shade.shape[0] / rows)) + 1)
         part = cv2.resize(shade[a:b], (columns, int(round((b - a) * rows / shade.shape[0]))), interpolation=cv2.INTER_LINEAR)[:stop - start].astype(np.float32) / 255
-        # Shade is bluer than sunlight: the sky lights it.
-        factor = 1 - part[..., None] * (1 - kept * np.array([0.90, 0.98, 1.10], np.float32))
-        photo[start:stop] = np.clip(photo[start:stop] * factor, 0, 255)
+        # A point that holds a share of shade shows that much less of the sun's part of its light.
+        photo[start:stop] = np.clip(photo[start:stop] * (1 - part[..., None] * (1 - ratio)) ** (-1 / 2.2), 0, 255)
 
 
 def write_far():
@@ -308,8 +344,11 @@ def write_ground():
     out = glb.File()
     parts = []
     neighbor = np.pad(step, 1, mode="edge")
-    photo = in_season(photo) if args.season == "scenery" else np.array(photo)
-    shaded(photo)
+    photo = np.array(photo)
+    cleared(photo)
+    unshaded(photo)
+    if args.season == "scenery":
+        photo = in_season(photo)
     for ty in range(tiles_y):
         for tx in range(tiles_x):
             bx0, bx1, by0, by1 = tx * per_x, min(nbx, (tx + 1) * per_x), ty * per_y, min(nby, (ty + 1) * per_y)

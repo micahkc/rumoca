@@ -26,6 +26,9 @@ pub struct Primitive {
     pub link: Option<usize>,
     /// KHR_materials_unlit: the base color is what the surface shows, such as a photograph of it.
     pub unlit: bool,
+    /// The material keeps its own color wherever the mesh is placed: its name ends in "(as is)".
+    /// A place's tint is for the paint, not for the glass and the tires.
+    pub fixed: bool,
 }
 
 /// How a link node's own axes relate to the body frame its pose describes.
@@ -228,6 +231,7 @@ impl Mesh {
             texture: base_texture.and_then(|texture| texture.source()).map(|image| image.index()),
             link,
             unlit: material.unlit(),
+            fixed: material.name().is_some_and(|name| name.ends_with("(as is)")),
         });
         self.indices.extend(indices);
     }

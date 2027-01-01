@@ -715,7 +715,7 @@ make its result depend on timing, so differences within a row mean little.
   the camera.
 - No other aircraft or vehicles move in the scene, though the kernel takes moving bodies.
 
-## A live airfield to watch (2026-12-30, trees and buildings as models 2026-12-31)
+## A live airfield to watch (2026-12-30; models, cast shadows, a sun that moves, cars and an exposure that follows the light 2026-12-31)
 
     harness/fly.sh                    # a window, 1920x1080; --size WxH for another
     harness/look.sh 430 330 8 -1.2 0.35 260 shot.png    # a still of a place, no flight
@@ -726,8 +726,12 @@ compiled by rumoca, and the host is the same wgpu frame graph as the other scene
 engine, no hand-written shading. `out/flight/airfield/flight.mp4` is 24 s of it.
 
 The scene is meant to look real rather than to be a faithful copy. The survey says where
-things are and how big; what is drawn there is a model of such a thing: 554 trees and 34
-buildings on the patch, 10,723 trees around it.
+things are and how big; what is drawn there is a model of such a thing: 554 trees, 34
+buildings, 36 parked aircraft, 622 cars and the control tower on the patch, 10,723 trees
+around it. The light is one sun: it lights the air, the clouds and the ground, and
+everything that stands casts a shadow from it. `out/flight/airfield/` has stills
+(`apron.png`, `tower.png`, `carpark.png`, `dusk.png` with the sun 5 degrees up, and the
+four views of the flight).
 
 | key | does |
 | --- | --- |
@@ -737,6 +741,8 @@ buildings on the patch, 10,723 trees around it.
 | `w` `s` | throttle up and down |
 | Space, `=` `-` | pause; twice and half the pace |
 | `c` | cloud cover |
+| `o` `p` | the sun lower and higher, 2 degrees a press |
+| `[` `]` | the sun round the sky, 5 degrees a press |
 | Escape | quit |
 
 The title bar shows frames a second, simulated time, airspeed, height, bank and throttle.
@@ -780,40 +786,96 @@ The title bar shows frames a second, simulated time, airspeed, height, bank and 
   of the upstream scenery, which is drawn around it to 24 km. Two things it does to the
   photograph. Taken with the grass dormant, it is put in the scenery's season: its tan
   growth takes the summer photograph's color at that place and keeps its own 10 cm detail
-  (`--season photo` leaves it as photographed). And it is darkened where the trees that
-  now stand in leaf shade the ground, and at the foot of each wall. The scenery's
+  (`--season photo` leaves it as photographed). And the shadows of the day it was taken
+  are taken out, since the renderer casts its own: `world/stand.py` casts the buildings'
+  shadows for the photograph's sun, keeps them where the photograph is in fact dark, and
+  measures shade against sunlit ground beside it (0.20, 0.25, 0.32 of it in linear red,
+  green and blue); the ground is brightened back by that. Parked aircraft, cars and the
+  tower's cab are painted over with the pavement around them. Close up, where a 10 cm texel
+  shows, `Shade` adds grain finer than the photograph, gone by 100 m. The scenery's
   photographs are pale and blue in their shade; they are shown with more color, darker
   middle tones and no blue in the dark (`world/scenery.py`).
+- **Parked aircraft.** `world/parked.py` finds them in the photograph: white shapes with
+  a body, a wing across it and a tail, the body's line being the one the shape mirrors
+  best about. 36 of 136 white shapes pass; each gets a model at its place and heading,
+  scaled to its span: a low-wing trainer in three liveries, a high-wing single or a twin
+  (`world/aircraft_mesh.py`, 17 k to 25 k triangles, lofted like the Cub from
+  `world/shapes.py`).
+- **Cars.** `world/cars.py` finds them in the photograph. Pavement is what has no color,
+  and its tone is taken from around each place; what stands apart from it and has a
+  shadow on the side shadows fell that day is a car with its shadow, and the shadow's
+  reach is known and taken off. A rank of cars side by side is as deep as a car is long
+  and is filled a car's width at a time, along the way the car park's own lines run. A car
+  the color of the pavement shows only its shadow and counts where it stands among cars
+  that were seen. 622 are found, about two in three, each with the color it had. They are
+  drawn as five kinds (`world/car_mesh.py`: saloon, hatchback, SUV, pickup, van; 3,500
+  triangles, 1,900 beyond 110 m), each a side view, a plan and a section rather than any
+  maker's car. The paint is white and takes the place's tint; glass, tires, wheels and
+  lamps keep their own color.
+- **The tower.** What stands 12 m or more over everything within 6 m of it, is no wider
+  than a room and is not a tree is a tower: one on this patch, 21 m. It is drawn as a
+  shaft cast in lifts, a gallery with a rail, a cab of glass leaning out, a roof and masts.
 - **Aircraft.** `world/cub_mesh.py` builds the 0.62 m Sport Cub: lofted fuselage with
   glazing, Clark Y wing with dihedral, tail, struts, undercarriage, cylinders, spinner;
   43 k triangles, hinged parts as nodes. The propeller turning 100 times a second is not
   drawn as blades: `Shade` draws the disc, as opaque at each radius as the blades fill it.
-- **Light** (`modelica/RumocaOutdoor.mo`, ten kernels). One function gives sunlight
+- **Light** (`modelica/RumocaOutdoor.mo`, nineteen kernels). One function gives sunlight
   scattered along a path through the air (Rayleigh and haze, ten steps) and it is used for
   the sky, for the air between the eye and the ground, and for the sky a glossy surface
-  mirrors. The sun is where the photograph's shadows say it was (bearing 183, elevation 35
-  degrees, found by casting the surface's shadows and matching them). A layer of cloud
-  shades the ground under it. The aircraft's shadow is a depth map from the sun, softened
-  by how far the caster is from what it falls on. Painted surfaces are metallic-roughness
+  mirrors. The sun starts where the photograph's shadows say it was (bearing 183,
+  elevation 35 degrees, found by casting the surface's shadows and matching them) and can
+  be moved: `sunAngles` in the scene, turned into a direction by a kernel, so the sky's
+  color, the sunlight's color after its path through the air, and every shadow follow.
+  A layer of cloud shades the ground under it. Painted surfaces are metallic-roughness
   with sky and ground light; photographed ones are lit as level ground, so that they look
   as photographed, and still take shadows. White balance, tone curve, vignette; jittered
   and resolved over time with the kernels of the earlier scenes.
+- **Exposure.** A camera takes more light as the day dims. `Exposure` sets the light on
+  level ground now against what a sun 35 degrees up gives, and the picture's gain makes
+  up 60% of the difference, in stops: with the sun 5 degrees up the scene is a little
+  dimmer than at noon, not several times dimmer. The white balance goes half way to the
+  low sun's color, so evening light stays warm (`exposureFollows` and `warmth` in the
+  scene).
+- **Shadows.** Everything that stands is drawn twice more, from the sun, into two maps
+  that hold how far along the sun's direction the nearest thing is. One covers 150 m
+  round the aircraft at 10 cm a texel and is drawn every frame (leaves move); it moves in
+  whole texels, so that a shadow's edge does not crawl. The other covers the whole patch
+  at 40 cm and is drawn again only when the sun moves. `Surface` writes where each pixel's
+  point falls in both; `Shade` reads sixteen texels of each and takes the lit share, the
+  near map where it reaches and the far one beyond. Leaves cast as leaves, thinned: a card
+  lets through the light its gaps would. A crown keeps its own worked-out shading and
+  takes the cast shadow on top, never to black. The Cub has its own closer map, softened
+  by how far the caster is from what its shadow falls on.
+- **Sky hidden close by.** `Occlusion` looks at sixteen other pixels on a spiral for
+  things standing within 1.6 m above a point's surface, and the sky's and the ground's
+  light on it are cut by what they hide: under a wing, at the foot of a wall, in a corner.
+- **Glare.** No lens puts all of a point's light on one point. The resolved picture is
+  halved six times, each time through a bell of sixteen texels, and mixed back up; 7% of
+  the light is spread that way, most of it close by. The sun gets its glow from this and
+  so does a white wing in sunlight, with no threshold: it is the same rule everywhere.
 
 ### Measured
 
 | | |
 | --- | --- |
-| frame over the hangars, 4.9 M triangles, 1920x1080 | 8.7 ms (114 a second) |
-| the same over open ground | 7.5 ms (133 a second) |
-| 2560x1440 / 3840x2160 | 13.0 ms / 23.5 ms |
+| frame over the hangars, 6.7 M triangles, 1920x1080 | 14.7 ms (68 a second) |
+| 2560x1440 / 3840x2160 | 20.5 ms (49 a second) / 37.2 ms (27 a second) |
+| the aircraft's own camera, 1280x720 | 9.6 ms |
+| standing on the apron among the parked aircraft, 1920x1080 | 19 ms |
+| over a car park, 45 m off, 1920x1080 | 24 ms |
 | model step and pose read, per frame | 1.0 ms median, 3.2 ms at most |
 | start: meshes and kernels loaded, model compiled | 5.1 s |
-| building the scene from the survey (trees, buildings, ground), once | about 1 minute |
+| building the scene from the survey, once | a minute or two (not timed again) |
 
 Measured without a window (`harness/fly.sh --at 206 --frames 120 --out shot.png`), on the
 laptop GPU of the other results. In the window the loop costs the same, and frames wait
-for the display. Before the trees and buildings were models the same frame took 6.2 ms
-at 1080p and 17.6 ms at 4K: 4K is now under 60 a second.
+for the display: 60 a second presented at 1920x1080. What the day's work cost: with
+trees and buildings as models and no cast shadows the 1080p frame took 8.7 ms and 4K
+23.5 ms. The two sun views added about 2.5 ms (they started at 18 ms: drawing the far
+view only when the sun moves, a vertex kernel that works out nothing but position, and a
+one-hash leaf pattern for casters brought that down), occlusion 0.8 ms, the parked
+aircraft and glare the rest, and the cars 1.7 ms (the three sizes took 13.0, 18.7 and
+35.1 ms before the cars). 4K is no longer near 60 a second.
 
 ### The host's part
 
@@ -824,20 +886,54 @@ is a new input source. And a raster pass may name a fragment output as `cut`: pr
 whose material alpha is below one are drawn by a second pipeline that discards the
 fragments the kernel says to, which is how a card shows only its leaves.
 
+Cast shadows added four more, again none of them shading. A target may be `r32float`.
+A `[[draw]]` or `[[scatter]]` may say `casts = false`, and a raster pass `draws =
+"casters"` draws the rest. A raster pass may name scene values under `refresh`: it is
+drawn on the first frame and then only when one of them changes. And a frame may have 16
+once-a-frame kernels and 40 targets (it was 8 and 20).
+
+The cars added one: a material whose name ends in `(as is)` keeps its own color where a
+scatter's place has a tint, so that the tint colors a car's paint and not its glass.
+
 ### Not done
 
 - **Watched by a person.** With the session unlocked the window reports 60 frames a
-  second presented at 1920x1080 (the display's rate; the loop takes 9 ms). Nobody has
-  yet watched it for what motion shows, and the key bindings were checked against the
-  model (stick signs, throttle), not by hand. A locked session takes one frame a second.
+  second presented at 1920x1080 (the display's rate; the loop takes 13 ms). Nobody has
+  yet watched it for what motion shows. Four consecutive frames of a clip were compared
+  and the shadows held still, which is not the same as watching. The key bindings were
+  checked against the model (stick signs, throttle), not by hand; the sun's keys were
+  checked by setting the same scene value from the command line.
+- **Shade is darker and bluer than the photograph's.** The photograph has shade at 0.20,
+  0.25, 0.32 of sunlit ground; this rendered 0.07, 0.12, 0.21 with the haze at 2e-5 and
+  0.10, 0.15, 0.23 at 5e-5 (it is now 6e-5, not measured again). Shade here gets the
+  sky's light and nothing bounced off sunlit ground and walls. How much of the difference
+  that is, is not known: a clear sky gives shade about what is rendered, and an aerial
+  photograph is usually processed to lift its shadows.
+- **Occlusion is of what the picture shows**, within 1.6 m: nothing behind the camera or
+  hidden by something else counts, and a large overhang does not darken what is under it.
+- **The exposure follows the sun, not the picture.** It is worked out from the light on
+  open level ground, so a view that is mostly shade, or mostly sky toward a low sun, is
+  not corrected for: toward a sun 12 degrees up the sky is white. There is no night:
+  below the horizon there is no light at all. Trees more than 80 m outside the patch cast
+  no shadow (the far view is the patch), and the ground itself casts none: a hill does
+  not shade a valley.
 - **Walls are invented.** Doors, windows, cladding and colors are what such buildings
-  usually have, not what these have. The control tower and other things under 30 m2 are
-  not drawn; six buildings the summer survey has and the March photograph does not stand
-  on what the photograph shows as bare ground.
-- **Vehicles and parked aircraft are paint on the ground**, as photographed.
-- **Trees cast no shadow that moves**: their shadows are darkened into the photograph for
-  the one sun, and they do not shade buildings or the aircraft. A tree changes level of
-  detail at 150 m and 500 m from the aircraft without a blend.
+  usually have, not what these have. Six buildings the summer survey has and the March
+  photograph does not stand on what the photograph shows as bare ground. One hangar's
+  roof is modelled too low on its north side, and a grey band of its photographed
+  shadow is left on the ground beyond the shadow it casts.
+- **Not every aircraft is a model.** 36 are; a jet of about 27 m span by the terminal and
+  a few the detector missed are still paint on the ground.
+  The models are three types in five liveries, not the types that were parked there.
+- **Cars are found roughly.** About one in three is missed and stays a picture on the
+  pavement beside the models, mostly pale cars on pale concrete. A few things are taken
+  for cars that are not: tanks in a yard, dark patches by the railway. Which kind stands
+  where is chosen by the room it has and by chance, and which way it faces by chance;
+  dark cars are over-counted, since a car too dark to read a color from is drawn dark.
+  The models are plain: no mirrors, no door lines, wheels without spokes. Free car models
+  were looked for online first; those found were toys in style, so these were built.
+- **Trees change level of detail** at 150 m and 500 m from the aircraft without a blend.
+  A view from inside the tree line takes 22 ms at 1600x900.
 - **Take-off, landing and ground contact** were not tried; the flight starts in the air.
 - The scenery's photograph beyond the patch is 0.6 to 6 m a texel and looks it from low.
 - Nothing here is differentiable or on CUDA; the SLAM cameras above are separate kernels.

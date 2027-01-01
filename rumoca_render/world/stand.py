@@ -9,10 +9,11 @@ and how wide, and where a building's walls and roof planes are; it does not look
 finds them and writes, in out/world/<name>/:
 
   bare.npy              the ground without them, on the surface model's grid
-  trees_<kind>.places   a row per tree for a renderer's scatter (position, attitude, scale, tint),
+  trees_<kind>.places   a row per tree on the patch or close by, for a renderer's scatter (position,
+                        attitude, scale, tint); far_<kind>.places the same for the scenery's other trees,
                         for each kind of world/tree_mesh.py
   stand.json            the trees and the buildings, for the other world/ scripts
-  shade.png             where the trees' shadows fall on the ground, 0.25 m a texel, north row first
+  shade.png             where the photograph shows ground in a building's shadow, 0.25 m a texel, north row first
 
 The bare earth is found by opening the surface with windows of growing size (Zhang et al., 2003):
 whatever rises above the opened surface by more than terrain of some slope could over the
@@ -276,8 +277,13 @@ for i in range(len(east)):
     if i < surveyed:
         trees.append({"east": float(east[i]), "north": float(north[i]), "up": float(foot[i]), "height": h, "radius": r, "kind": kind})
     places[kind].append([east[i], north[i], foot[i] - 0.05, np.cos(turn / 2), 0, 0, np.sin(turn / 2), *scale, *tint])
+# Trees on the patch and close around it, whose shadows matter, apart from the rest.
+MARGIN = 80.0
 for kind, rows_of in places.items():
-    np.array(rows_of, np.float32).reshape(-1, 14).tofile(os.path.join(folder, f"trees_{kind}.places"))
+    rows_of = np.array(rows_of, np.float32).reshape(-1, 14)
+    close = (rows_of[:, 0] > x0 - MARGIN) & (rows_of[:, 0] < x1 + MARGIN) & (rows_of[:, 1] > y0 - MARGIN) & (rows_of[:, 1] < y1 + MARGIN)
+    rows_of[close].tofile(os.path.join(folder, f"trees_{kind}.places"))
+    rows_of[~close].tofile(os.path.join(folder, f"far_{kind}.places"))
 heights = np.array([t["height"] for t in trees])
 print(f"trees: {len(trees)} surveyed and {len(beyond)} of the scenery's: " + ", ".join(f"{k} {len(v)}" for k, v in places.items()) + f"; heights {np.percentile(heights, [5, 50, 95]).round(1)} m (5th, 50th, 95th percentile)")
 
@@ -392,42 +398,96 @@ def find_buildings():
 buildings = find_buildings()
 print(f"buildings: {len(buildings)} of {sum(len(b['boxes']) for b in buildings)} boxes; roofs flat on {sum(len(x['roof']) == 2 and x['roof'][0][1] == x['roof'][1][1] for b in buildings for x in b['boxes'])}")
 
-# --- their shadows -----------------------------------------------------------------------------------
+# --- towers --------------------------------------------------------------------------------------------
+# A control tower is too slight and too tall for the boxes above: what stands well over everything
+# within a few metres of it, is no wider than a room, and is not a tree.
+towers = []
+grown = np.array([[t["east"], t["north"]] for t in trees]).reshape(-1, 2)
+count, labels, stats, centers = cv2.connectedComponentsWithStats((above > 12.0).astype(np.uint8), connectivity=8)
+for i in range(1, count):
+    area = stats[i, cv2.CC_STAT_AREA] * cell * cell
+    if not 12.0 < area < 110.0:
+        continue
+    c0, r0 = max(0, stats[i, cv2.CC_STAT_LEFT] - 30), max(0, stats[i, cv2.CC_STAT_TOP] - 30)
+    c1, r1 = stats[i, cv2.CC_STAT_LEFT] + stats[i, cv2.CC_STAT_WIDTH] + 30, stats[i, cv2.CC_STAT_TOP] + stats[i, cv2.CC_STAT_HEIGHT] + 30
+    mine = (labels[r0:r1, c0:c1] == i).astype(np.uint8)
+    ring = (cv2.dilate(mine, box(int(6.0 / cell) * 2 + 1)) > 0) & ~(cv2.dilate(mine, box(int(2.0 / cell) * 2 + 1)) > 0)
+    top = float(np.percentile(above[r0:r1, c0:c1][mine > 0], 90))
+    e, n = east_north(centers[i][1], centers[i][0])
+    if np.median(above[r0:r1, c0:c1][ring]) > 0.4 * top or (len(grown) and np.hypot(grown[:, 0] - e, grown[:, 1] - n).min() < 8.0):
+        continue
+    towers.append({"east": float(e), "north": float(n), "base": float(np.median(ground[r0:r1, c0:c1][mine > 0])), "top": top, "radius": float(np.sqrt(area / np.pi))})
+print(f"towers: {len(towers)}" + "".join(f"; at east {t['east']:.0f} north {t['north']:.0f}, {t['top']:.1f} m high" for t in towers))
+
+# --- the photograph's shadows -------------------------------------------------------------------------
+# The photograph holds the shadows of the day it was taken. A renderer that casts its own needs the
+# ground without them: here is where the buildings shaded the ground that day, as the photograph
+# itself confirms, and how much darker shade was than sunlit ground, so that it can be undone.
 TEXEL = 0.25
 sw, sh = int(round((x1 - x0) / TEXEL)), int(round((y1 - y0) / TEXEL))
-shade = np.zeros((sh, sw), np.float32)
-low = -sun[:2] / sun[2]                         # where a point 1 m up casts its shadow, m east and north
-bearing = np.degrees(np.arctan2(low[1], low[0]))
-for t in trees:
-    k = kinds[t["kind"]]
-    base = k["base"] / k["height"] * t["height"] if t["kind"] != "shrub" else 0.2
-    half = 0.5 * (t["height"] - base)
-    middle = base + half
-    # An ellipsoid's shadow on level ground: as wide as it across the sun, longer along it.
-    along = np.sqrt(t["radius"] ** 2 + (half * np.hypot(*low)) ** 2)
-    center = ((t["east"] + middle * low[0] - x0) / TEXEL, (y1 - t["north"] - middle * low[1]) / TEXEL)
-    cv2.ellipse(shade, (center, (2 * along / TEXEL, 2 * t["radius"] * 0.96 / TEXEL), -bearing), 1.0, -1, cv2.LINE_AA)
-    # The trunk's.
-    a = ((t["east"] - x0) / TEXEL, (y1 - t["north"]) / TEXEL)
-    cv2.line(shade, (int(a[0]), int(a[1])), (int(center[0]), int(center[1])), 1.0, max(1, int(0.03 * t["height"] / TEXEL + 0.5)), cv2.LINE_AA)
-# A crown's shadow has a ragged edge and lets some sun through.
-noise = cv2.resize(rng.random((sh // 3 + 1, sw // 3 + 1)).astype(np.float32), (sw, sh), interpolation=cv2.INTER_CUBIC)
-noise = 0.6 * noise + 0.4 * cv2.resize(rng.random((sh // 10 + 1, sw // 10 + 1)).astype(np.float32), (sw, sh), interpolation=cv2.INTER_CUBIC)
-soft = cv2.GaussianBlur(shade, (0, 0), 0.5 / TEXEL)
-shade = np.clip((soft - 0.42 + 0.55 * (noise - 0.5)) / 0.22, 0, 1) * (0.82 + 0.18 * np.clip(soft * 2 - 1, 0, 1))
-shade = cv2.GaussianBlur(shade, (0, 0), 0.6)
-# Ground at the foot of a wall sees half the sky: a little darker for a metre or two out.
-walls = np.zeros((sh, sw), np.float32)
+tall = np.zeros((sh, sw), np.float32)           # the roofs' height above the ground they stand on
+cell_e, cell_n = x0 + (np.arange(sw) + 0.5) * TEXEL, y1 - (np.arange(sh) + 0.5) * TEXEL
 for b in buildings:
     for x in b["boxes"]:
-        along, across = np.array([np.cos(x["turn"]), np.sin(x["turn"])]), np.array([-np.sin(x["turn"]), np.cos(x["turn"])])
-        corners = [np.array([x["east"], x["north"]]) + sa * x["half"][0] * along + sb * x["half"][1] * across for sa, sb in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-        cv2.fillPoly(walls, [np.array([[(c[0] - x0) / TEXEL, (y1 - c[1]) / TEXEL] for c in corners]).astype(np.int32)], 1.0)
-shade = np.maximum(shade, 0.42 * np.clip(2.2 * cv2.GaussianBlur(walls, (0, 0), 1.3 / TEXEL), 0, 1))
+        a_axis, b_axis = np.array([np.cos(x["turn"]), np.sin(x["turn"])]), np.array([-np.sin(x["turn"]), np.cos(x["turn"])])
+        if x["roof_runs_along"] == "a":
+            ex, ey, length, width = a_axis, b_axis, 2 * x["half"][0], 2 * x["half"][1]
+        else:
+            ex, ey, length, width = b_axis, a_axis, 2 * x["half"][1], 2 * x["half"][0]
+        reach = np.hypot(*x["half"]) + 1.0
+        c0, c1 = max(0, int((x["east"] - reach - x0) / TEXEL)), min(sw, int((x["east"] + reach - x0) / TEXEL) + 1)
+        r0, r1 = max(0, int((y1 - x["north"] - reach) / TEXEL)), min(sh, int((y1 - x["north"] + reach) / TEXEL) + 1)
+        de, dn = np.meshgrid(cell_e[c0:c1] - x["east"], cell_n[r0:r1] - x["north"])
+        along, across = de * ex[0] + dn * ex[1], de * ey[0] + dn * ey[1]
+        profile = np.array(x["roof"], np.float64)
+        high = np.interp(across, (profile[:, 0] - 0.5) * width, profile[:, 1] - x["base"])
+        inside = (np.abs(along) <= length / 2 + 0.35) & (np.abs(across) <= width / 2 + 0.35)
+        tall[r0:r1, c0:c1] = np.maximum(tall[r0:r1, c0:c1], np.where(inside, high, 0).astype(np.float32))
+for t in towers:
+    de, dn = np.meshgrid(cell_e - t["east"], cell_n - t["north"])
+    tall = np.maximum(tall, np.where(np.hypot(de, dn) < t["radius"], t["top"], 0).astype(np.float32))
+toward = sun[:2] / np.hypot(*sun[:2])
+rise = sun[2] / np.hypot(*sun[:2])              # what a ray toward the sun climbs in a metre along the ground
+cast = np.zeros((sh, sw), bool)
+for k in range(1, int(tall.max() / rise / TEXEL) + 2):
+    far = k * TEXEL
+    there = cv2.warpAffine(tall, np.float32([[1, 0, -far * toward[0] / TEXEL], [0, 1, far * toward[1] / TEXEL]]), (sw, sh), flags=cv2.INTER_LINEAR)
+    cast |= there > far * rise + 0.3
+roofs = cv2.dilate((tall > 0.5).astype(np.uint8), box(int(1.0 / TEXEL) * 2 + 1)) > 0
+cast &= ~roofs
+small = cv2.resize(np.ascontiguousarray(photo), (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+linear = (small / 255) ** 2.2
+# Sunlit ground near each place: what is neither roof nor anywhere near a predicted shadow.
+sunlit = (~(cv2.dilate(cast.astype(np.uint8), box(int(2.0 / TEXEL) * 2 + 1)) > 0) & ~roofs).astype(np.float32)
+spread = lambda field: cv2.GaussianBlur(field, (0, 0), 8.0 / TEXEL)
+share = np.maximum(spread(sunlit), 1e-3)
+reference = np.stack([spread(linear[..., c] * sunlit) / share for c in range(3)], -1)
+relative = linear / np.maximum(reference, 1e-4)
+grey = relative @ around.LUMA
+core = cv2.erode(cast.astype(np.uint8), box(int(1.0 / TEXEL) * 2 + 1)) > 0
+dark = core & (grey < 0.8) & (share > 0.05)
+ratio = [float(np.median(relative[..., c][dark])) for c in range(3)] if dark.sum() > 1000 else [0.4, 0.42, 0.48]
+# Shade is wherever the buildings should have cast it, give or take their outlines' error, and the photograph is as dark as shade.
+band = (cv2.dilate(cast.astype(np.uint8), box(int(1.5 / TEXEL) * 2 + 1)) > 0) & ~roofs
+shade = (band & (grey < np.sqrt(float(np.dot(ratio, around.LUMA))))).astype(np.uint8)
+shade = cv2.morphologyEx(cv2.morphologyEx(shade, cv2.MORPH_CLOSE, box(5)), cv2.MORPH_OPEN, box(3))
+# At a shadow's edge the photograph is part shaded, and the outline found above is a texel or two
+# out: there, how much shade a point holds is read from how dark it is beside the sunlit ground
+# closest to it.
+near = lambda field: cv2.GaussianBlur(field, (0, 0), 2.5 / TEXEL)
+close = np.maximum(near(sunlit), 1e-3)
+beside = np.where(close > 0.02, near((linear @ around.LUMA) * sunlit) / close, reference @ around.LUMA)
+held = np.clip((1 - (linear @ around.LUMA) / np.maximum(beside, 1e-4)) / (1 - float(np.dot(ratio, around.LUMA))), 0, 1)
+core = cv2.erode(shade, box(5)) > 0
+edge = np.clip(2.5 * cv2.GaussianBlur(shade.astype(np.float32), (0, 0), 1.0 / TEXEL), 0, 1) * ~roofs
+# Under the eaves the photograph shows wall or roof; the shade runs on to the wall.
+under = roofs & (cv2.dilate(shade, box(int(1.5 / TEXEL) * 2 + 1)) > 0)
+shade = np.where(core | under, 1.0, held * edge).astype(np.float32)
+shade = cv2.GaussianBlur(shade, (0, 0), 0.6)
 cv2.imwrite(os.path.join(folder, "shade.png"), (255 * shade).astype(np.uint8))
-print(f"shadows: {shade.mean() * 100:.2f}% of the patch")
+print(f"photographed shadows: {shade.mean() * 100:.2f}% of the patch ({cast.mean() * 100:.2f}% expected of the buildings); shade is {np.round(ratio, 3)} of sunlit ground, linear red, green, blue")
 
-json.dump({"trees": trees, "buildings": buildings, "shade_texel_m": TEXEL}, open(os.path.join(folder, "stand.json"), "w"))
+json.dump({"trees": trees, "buildings": buildings, "towers": towers, "shade_texel_m": TEXEL, "shade_of_sunlit": ratio}, open(os.path.join(folder, "stand.json"), "w"))
 
 if args.look:
     k = 5
