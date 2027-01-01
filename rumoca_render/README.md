@@ -6,7 +6,9 @@ kernel once per pixel, and presents or reads back the image. It contains no shad
 
 Phases 0 to 3 of `PLAN.md`, the first step of Phase 5, and from
 its section 13 stage A (worlds a model publishes, moving bodies) and the first half of stage B
-(the same kernels as batched sensor cameras on CUDA). Built against rumoca `ce473b156`.
+(the same kernels as batched sensor cameras on CUDA). Built against rumoca main `ac883e750`
+(v0.12.0 and three commits), moved there from `ce473b156` on 2027-01-01; the section "On upstream main"
+says what that took.
 Also: sensor cameras over triangle scenes with gradients, and a fixed-wing flight over surveyed
 ground recorded for SLAM testing (the last two sections before the findings).
 
@@ -364,8 +366,8 @@ renderers.
   lane, and asks for its functions out of line. Each is right for large models and costly for
   a pixel kernel. `targets/cuda-pixel` now makes the last two choices; binary32 still needs
   the printer.
-- The kernels were not moved to current upstream main: open PR #1153 is titled "Make main
-  build again", and I did not try a build of main myself.
+- The kernels were not moved to current upstream main at the time; they were on 2027-01-01
+  ("On upstream main" below).
 
 ## Triangle scenes, sensor models and gradients (2026-12-29)
 
@@ -937,6 +939,46 @@ scatter's place has a tint, so that the tint colors a car's paint and not its gl
 - **Take-off, landing and ground contact** were not tried; the flight starts in the air.
 - The scenery's photograph beyond the patch is 0.6 to 6 m a texel and looks it from low.
 - Nothing here is differentiable or on CUDA; the SLAM cameras above are separate kernels.
+
+## On upstream main (2027-01-01)
+
+The branch was rebased from `ce473b156` onto main `ac883e750` (53 commits later, rumoca 0.12.0) and
+run against a build of that main. Three things had to change:
+
+- **The Sport Cub's plant was rewritten upstream** (new contact model, other names). The flight
+  models read `plant.position`, `plant.quat`, `plant.velocity` and `plant.gyro` where they read
+  `plant.p`, `plant.q`, `plant.v_w` and `plant.omega`. The flight is the same one: over the first
+  60 s the new path stays within 0.43 m of the old.
+- **A public variable must be an input, an output or a connector** (rumoca's ER051). The
+  airframe's propeller angle moved to its protected section.
+- **A table argument is copied when the same call has an expression among its arguments.** In
+  `WorldSensorPixel` and `WorldSensorTrace` the pixel's angle was written inside the call; with
+  0.12 the CUDA target then writes out every table element by element and fails on a table of
+  over ten thousand elements. The angle is now a variable of its own. This looks like a loss
+  upstream rather than a rule, and is worth reporting there.
+
+`targets/cuda-pixel` was assembled again from main's `cuda-ode` (two of its partials changed);
+`targets/wgsl-pixel` came out the same.
+
+Checked on main:
+
+| Check | Result |
+| --- | --- |
+| `harness/run.sh` | kernel against the CPU reference 111.14 dB, 24 of 27 probes compile, as before |
+| All 30 display kernels | compile; 25 come out a little smaller |
+| f16_deferred, farm, harbor, airfield, g1_march, harbor_learned at 1280x720, 60 frames | every pixel equal to the picture from the old compiler's kernels |
+| `harness/trace.sh RumocaScenes.G1March 10` | equal to the old trace to 3e-14 |
+| `harness/fly.sh --at 206 --frames 30 --out` | the airfield renders; the aircraft is a little elsewhere, as the path says |
+| `cuda_parity.py`, `cuda_sensor.py`, `cuda_mesh.py`, `cuda_bodies.py`, `sensor_models.py` | pass |
+| `world_terrain.py` | PASS (it needs 20 GB for its own arrays, not 12) |
+| `pose_recovery.py` | gradient against central differences to 1e-7 relative; camera recovered to 9e-11 m, box to 4e-8 m |
+| `mesh_gradient.py` | gradient against central differences to 2.4e-9 |
+
+Not run again on main: the learned resolve's training (`learn/train.py`), `mesh_pose.py`, the flight
+recordings and the SLAM scoring (`flight_sequence.py`, `flight_slam.py`, `slam_sequence.py`), and
+the live window. The frame times in this file are from before the move; on the day of the move
+the machine's NVIDIA driver was waiting for a restart and the display ran on the integrated GPU,
+so no frame time was measured.
 
 ## Findings for Phase 1
 

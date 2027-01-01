@@ -103,10 +103,12 @@ static __device__ bool {{ name }}_try_warp(RmcCudaFactorWorker* worker, const vo
 #endif
 {% endmacro %}
 
-{%- macro typed_copy() -%}
-/* Keep large typed copies as a counted walk. A sized memcpy here can
- * expand thousands of loads and stores into the caller's PTX. */
-RMC_UNUSED static __device__ RMC_NOINLINE void rmc_device_copy(void* destination, const void* source, size_t bytes) {
+{%- macro typed_copy(inline_bytes=0, unroll=1) -%}
+{%- set walk = "rmc_counted_copy" if inline_bytes > 0 else "rmc_device_copy" -%}
+/* Keep the guarded alignment assumptions inside the counted walk. CUDA
+ * may inline the surrounding typed calls, including their local arrays. */
+RMC_UNUSED static __device__ __noinline__ void {{ walk }}(void* destination, const void* source, size_t bytes) {
+    if (destination == source) return;
     unsigned char* dst = (unsigned char*)destination;
     const unsigned char* src = (const unsigned char*)source;
 #if defined(__CUDA_ARCH__)
@@ -115,7 +117,7 @@ RMC_UNUSED static __device__ RMC_NOINLINE void rmc_device_copy(void* destination
     const size_t address_bits = (size_t)dst | (size_t)src;
 {% for width in [16, 8, 4] %}
     if ((address_bits & {{ width - 1 }}u) == 0) {
-#pragma unroll 1
+#pragma unroll {{ unroll }}
         while (bytes >= {{ width }}u) {
             memcpy(__builtin_assume_aligned(dst, {{ width }}),
                    __builtin_assume_aligned(src, {{ width }}), {{ width }}u);
@@ -129,6 +131,29 @@ RMC_UNUSED static __device__ RMC_NOINLINE void rmc_device_copy(void* destination
 #endif
     for (size_t i = 0; i < bytes; ++i) dst[i] = src[i];
 }
+{% if inline_bytes > 0 %}
+RMC_UNUSED static __device__ RMC_NOINLINE void rmc_device_copy(void* destination, const void* source, size_t bytes) {
+    if (bytes <= {{ inline_bytes }}u) {
+        if (destination != source) memcpy(destination, source, bytes);
+    } else {
+        {{ walk }}(destination, source, bytes);
+    }
+}
+{% endif %}
+{%- endmacro %}
+
+{# NVCC 12.9 can allocate a primal result over a live caller array when a
+   pullback is inlined. A use of the borrowed address after its reverse fold
+   keeps the storage live across both traversals. An empty memory clobber
+   alone loses the address. This emits no PTX instructions or GPU fences. #}
+{%- macro retain_reverse_inputs(op, types, borrowed) -%}
+{% if op.domain.binders|map(attribute="step")|min|default(0) < 0 -%}
+{% for capture in op.captures if capture in borrowed and types[capture].dimensions -%}
+#if defined(__CUDA_ARCH__) && defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ == 9
+asm volatile("" :: "l"(r{{ capture }}) : "memory");
+#endif
+{% endfor -%}
+{% endif -%}
 {%- endmacro %}
 
 {%- macro packed_arithmetic(real_format) -%}

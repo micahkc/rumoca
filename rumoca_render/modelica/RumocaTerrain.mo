@@ -362,11 +362,16 @@ package RumocaTerrain "A surveyed ground for the sensor cameras: an elevation gr
     input Real photo[nPhoto,1]=zeros(nPhoto,1);
   end WorldSensor;
 
+  // The angle a pixel stands for is a variable of its own in the two models below. Written inside the call,
+  // rumoca 0.12 copies every table argument element by element instead of passing it by reference.
   model WorldSensorPixel "Pixel kernel: one ray through each pixel's center"
     extends WorldSensor;
+  protected
+    Real spread(unit="rad") "Angle one pixel stands for";
   equation
+    spread=2*tan(fovY/2)/height;
     packed=worldSensorPixel(at[1],at[2],width,height,from,fovY,nodes,triangles,attributes,materials,texels,bodies,
-      heights,summits,photo,terrain,sunDirection,sunRadiance,range,haze,2*tan(fovY/2)/height);
+      heights,summits,photo,terrain,sunDirection,sunRadiance,range,haze,spread);
   end WorldSensorPixel;
 
   model WorldSensorArea "Pixel kernel: each pixel's area and exposure time integrated on a 3 x 3 grid"
@@ -381,9 +386,12 @@ package RumocaTerrain "A surveyed ground for the sensor cameras: an elevation gr
     output Real triangle "Row of the triangle seen, or the cell of the ground; 0 for the sky";
     output Real occluder "Row of a triangle between the surface and the sun; on the ground, which half of the cell";
     output Real coordinate[2] "Texture coordinate at the surface; on the ground, the fractions within the cell";
+  protected
+    Real spread(unit="rad") "Angle one pixel stands for";
   equation
+    spread=2*tan(fovY/2)/height;
     packed=worldSensorPixel(at[1],at[2],width,height,from,fovY,nodes,triangles,attributes,materials,texels,bodies,
-      heights,summits,photo,terrain,sunDirection,sunRadiance,range,haze,2*tan(fovY/2)/height);
+      heights,summits,photo,terrain,sunDirection,sunRadiance,range,haze,spread);
     triangle=packed[7];
     occluder=packed[8];
     coordinate=packed[9:10];

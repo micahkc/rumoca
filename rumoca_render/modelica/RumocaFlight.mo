@@ -155,12 +155,12 @@ package RumocaFlight "An aircraft carrying sensors through moving air: what a fl
       plant(windENU=air.wind,floorElevation=ground));
     extends Flight(final nCameras=1);
     Gusts air(steady={windAt6m*windToward[1],windAt6m*windToward[2],0},windAt6m=windAt6m,height=altitude-ground,airspeed=4.5);
-    InertialUnit unit(angularVelocity=plant.omega,specificForce=plant.a_b);
-    Mount camera(offset={0.03,0,-0.02},orientation=lookingDown(cameraDown),bodyPosition=plant.p,bodyOrientation=plant.q);
+    InertialUnit unit(angularVelocity=plant.gyro,specificForce=plant.a_b);
+    Mount camera(offset={0.03,0,-0.02},orientation=lookingDown(cameraDown),bodyPosition=plant.position,bodyOrientation=plant.quat);
   equation
-    bodyPose=cat(1,plant.p,plant.q);
-    bodyVelocity=plant.v_w;
-    bodyRate=plant.omega;
+    bodyPose=cat(1,plant.position,plant.quat);
+    bodyVelocity=plant.velocity;
+    bodyRate=plant.gyro;
     bodyForce=plant.a_b;
     cameraPose[1,:]=camera.pose;
     gyro=unit.gyro;
@@ -169,6 +169,6 @@ package RumocaFlight "An aircraft carrying sensors through moving air: what a fl
     accelBias=unit.accelBias;
     wind=air.wind;
     airspeed=plant.airspeed;
-    aboveGround=plant.p[3]-ground;
+    aboveGround=plant.position[3]-ground;
   end CubOverApron;
 end RumocaFlight;

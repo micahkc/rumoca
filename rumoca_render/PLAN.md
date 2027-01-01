@@ -1,6 +1,6 @@
 # Rumoca-native rendering: plan to beat Unreal
 
-Date: 2026-12-28. Based on origin/main `ce473b156`.
+Date: 2026-12-28. Based on origin/main `ce473b156`; the code moved to main `ac883e750` on 2027-01-01 (README, "On upstream main").
 Status: Phase 0 and the first step of Phase 1 (codegen overhead) done on 2026-12-28 in `rumoca_render/` (outside the checkout); see section 8.
 Nothing is agreed upstream. Later phases are not started.
 
@@ -547,7 +547,7 @@ Details and tables are in `rumoca_render/README.md`, "Moving worlds and sensor c
 
 | Step of 13.3 | State | Evidence |
 | --- | --- | --- |
-| A1 rebase onto main, one library | Not done | Open PR #1153 says main does not build; not tried. Kernels are still in `RumocaRender.mo`, built against `ce473b156`. |
+| A1 rebase onto main, one library | Rebased 2027-01-01; one library not done | Runs on main `ac883e750` (README, "On upstream main"). Kernels are still in `RumocaRender.mo` and its neighbours, not in upstream's `Rumoca.Rendering`. |
 | A2 read the entity table | Done for recorded results | `src/world.rs` reads `render.id/meshId/pose/nLinks/linkPose` from a `rumoca sim` result. The G1 draws from thirty link rows. Live stepping and upstream's `manifest.json` are not read. |
 | A3 moving bodies, disocclusion | Done | Near moving bodies +5.5 to +7.2 dB over the static-world assumption; static scenes within 0.07 dB of before; frame time +10 to 16%. |
 | B4 one pixel kernel through `cuda-ode` | Done | CUDA, WebGPU and CPU agree: 3e-8 in binary64, 7e-5 in binary32. Agreement is to rounding, not bit for bit. |

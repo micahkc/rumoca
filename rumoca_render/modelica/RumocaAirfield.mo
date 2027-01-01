@@ -32,9 +32,9 @@ package RumocaAirfield "A flight to watch: the aircraft as a rendered body with 
     input Real orientation[4];
     input Real deflection[3](each unit="rad") "Aileron, elevator, rudder, as the plant applies them";
     input Real throttle "0 to 1";
-    Real turns(start=0,fixed=true) "Of the propeller since the start";
   protected
     constant Real pi=3.14159265358979;
+    Real turns(start=0,fixed=true) "Of the propeller since the start";
   equation
     der(turns)=idle+(full-idle)*throttle;
     rendered.pose.r=position;
@@ -55,7 +55,7 @@ package RumocaAirfield "A flight to watch: the aircraft as a rendered body with 
     extends RumocaFlight.CubOverApron(stickOverrideActive=manual > 0.5,stickOverride=stick,camera(offset={0.105,0,-0.038}));
     input Real manual=0 "Above one half, the pilot's sticks replace the autopilot's";
     input Real stick[4]={0,0,0,0.45} "Roll, pitch, yaw from -1 to 1 and throttle from 0 to 1, to the onboard stabilizer";
-    Airframe airframe(id=1,meshId=1,position=plant.p,orientation=plant.q,
+    Airframe airframe(id=1,meshId=1,position=plant.position,orientation=plant.quat,
       deflection={plant.ail_rad,plant.elev_rad,plant.rud_rad},throttle=plant.thr_out);
     Rumoca.Simulation.Systems.Render render(nEntities=1,maxLinks=5);
     output Real groundSpeed(unit="m/s");
@@ -65,10 +65,10 @@ package RumocaAirfield "A flight to watch: the aircraft as a rendered body with 
     output Real waypoint "The route point being flown to";
   equation
     connect(airframe.rendered,render.entities[1]);
-    groundSpeed=sqrt(plant.v_w[1]^2+plant.v_w[2]^2);
+    groundSpeed=sqrt(plant.velocity[1]^2+plant.velocity[2]^2);
     heading=euler_rad[3];
     bank=euler_rad[1];
-    climb=plant.v_w[3];
+    climb=plant.velocity[3];
     waypoint=currentWaypoint;
   end CubOverApron;
 end RumocaAirfield;
